@@ -36,8 +36,13 @@ function turnJsonPath(projectDir, id) {
   return path.join(projectDirPath(projectDir), `${id}.json`);
 }
 
-function turnPatchPath(projectDir, id) {
-  return path.join(projectDirPath(projectDir), `${id}.patch.gz`);
+/**
+ * One patch per project root. A single-root turn keeps the historical
+ * `<id>.patch.gz` name so older readers still find it.
+ */
+function turnPatchPath(projectDir, id, { rootIndex = null, totalRoots = 1 } = {}) {
+  const name = totalRoots > 1 ? `${id}.${rootIndex ?? 0}.patch.gz` : `${id}.patch.gz`;
+  return path.join(projectDirPath(projectDir), name);
 }
 
 function writeJsonAtomic(file, value) {
@@ -68,7 +73,8 @@ export function clearState(projectDir, sessionId) {
   try { fs.unlinkSync(file); } catch {}
 }
 
-function saveState(projectDir, state) {
+function saveState(state) {
+  const projectDir = normalizeProjectDir(state.project);
   const file = state.sessionId
     ? sessionStatePath(projectDir, state.sessionId)
     : legacyStatePath(projectDir);
@@ -90,8 +96,75 @@ export function listOpenStates(projectDir) {
   return out;
 }
 
-function lastTurnForSession(projectDir, sessionId) {
-  return listTurns(projectDir).find((t) => t.sessionId === sessionId) || null;
+/**
+ * Open turns of one conversation across every project. A session may have
+ * begun in a different directory than the one it is now working in, so the
+ * lookup cannot be scoped to the current project.
+ */
+export function findOpenStatesForSession(sessionId) {
+  sessionId = requireSessionId(sessionId);
+  const out = [];
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(paths.state, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return out;
+  }
+  for (const dir of dirs) {
+    const file = path.join(paths.state, dir.name, `${sessionKey(sessionId)}.json`);
+    const state = readJson(file);
+    if (state && state.sessionId === sessionId) out.push({ state, file });
+  }
+  return out;
+}
+
+/**
+ * The open turn of this session, merging any duplicate open states a previous
+ * version may have left behind. The newest state wins; the others contribute
+ * their roots and are removed so one finish closes everything.
+ */
+function openSession(sessionId) {
+  const opens = findOpenStatesForSession(sessionId);
+  if (!opens.length) return null;
+  opens.sort((a, b) => String(b.state.startedAt).localeCompare(String(a.state.startedAt)));
+  const main = opens[0];
+  const roots = normalizeRoots(main.state);
+  for (const other of opens.slice(1)) {
+    for (const root of normalizeRoots(other.state)) {
+      if (!roots.some((r) => r.path === root.path)) roots.push(root);
+    }
+    try { fs.unlinkSync(other.file); } catch {}
+  }
+  if (roots.length !== normalizeRoots(main.state).length) {
+    main.state = { ...main.state, roots };
+    saveState(main.state);
+  }
+  return main;
+}
+
+/** Newest finished turn of this session that includes this directory. */
+function recentTurnForSession(sessionId, { projectDir } = {}) {
+  let best = null;
+  let dirs = [];
+  try {
+    dirs = fs.readdirSync(paths.turns, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return null;
+  }
+  for (const dir of dirs) {
+    const full = path.join(paths.turns, dir.name);
+    let names = [];
+    try { names = fs.readdirSync(full).filter((n) => n.endsWith('.json')); } catch { continue; }
+    for (const name of names) {
+      const turn = readJson(path.join(full, name));
+      if (!turn || turn.sessionId !== sessionId) continue;
+      // A repeated finish comes from a root of the same turn, never from a new
+      // project that happens to share the conversation id.
+      if (projectDir && !normalizeRoots(turn).some((root) => root.path === projectDir)) continue;
+      if (!best || String(turn.finishedAt) > String(best.finishedAt)) best = turn;
+    }
+  }
+  return best;
 }
 
 export function listTurns(projectDir) {
@@ -120,19 +193,54 @@ export function getTurn(projectDir, id) {
   return readJson(turnJsonPath(projectDir, id));
 }
 
-export function readTurnPatch(projectDir, id) {
+export function readTurnPatch(projectDir, id, options = {}) {
   try {
-    return zlib.gunzipSync(fs.readFileSync(turnPatchPath(projectDir, id))).toString('utf8');
+    return zlib.gunzipSync(fs.readFileSync(turnPatchPath(projectDir, id, options))).toString('utf8');
   } catch {
     return '';
   }
 }
 
-export function writeTurnPatch(projectDir, id, patch) {
-  fs.mkdirSync(projectDirPath(projectDir), { recursive: true });
-  const tmp = `${turnPatchPath(projectDir, id)}.${process.pid}.tmp`;
+export function writeTurnPatch(projectDir, id, patch, options = {}) {
+  const file = turnPatchPath(projectDir, id, options);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, zlib.gzipSync(Buffer.from(patch, 'utf8'), { level: 6 }));
-  fs.renameSync(tmp, turnPatchPath(projectDir, id));
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * Roots of a turn or an in-progress state. Turns written before multi-root
+ * support carry a single project/tree pair instead of a `roots` array.
+ */
+export function normalizeRoots(turn) {
+  if (!turn) return [];
+  if (Array.isArray(turn.roots) && turn.roots.length) return turn.roots.map((root) => ({ ...root }));
+  if (!turn.project) return [];
+  return [{
+    path: turn.project,
+    name: turn.projectName || projectName(turn.project),
+    beforeTree: turn.beforeTree,
+    afterTree: turn.afterTree,
+    beforeCommit: turn.beforeCommit,
+    afterCommit: turn.afterCommit,
+    startedAt: turn.startedAt,
+    stats: turn.stats,
+    missing: Boolean(turn.missing),
+  }];
+}
+
+/** Turn files with a root index, defaulting old single-root data to root 0. */
+export function normalizeTurnFiles(turn) {
+  const roots = normalizeRoots(turn);
+  return (turn?.files || []).map((file) => {
+    const root = Number.isInteger(file.root) ? file.root : 0;
+    return {
+      ...file,
+      root,
+      rootPath: file.rootPath || roots[root]?.path || turn?.project || '',
+    };
+  });
 }
 
 function unlinkStateFile(file) {
@@ -140,13 +248,69 @@ function unlinkStateFile(file) {
 }
 
 function persistFinishedTurn(projectDir, state, file, { label = '', auto = false, context = 3 } = {}) {
-  const { tree, commit } = snapshot(projectDir, {
-    ref: `${refBase(projectDir, state.id)}/end`,
-    message: `sdiff end ${state.id}`,
-    parent: state.beforeCommit,
+  projectDir = normalizeProjectDir(projectDir);
+  ensureStore();
+  const roots = normalizeRoots(state);
+  const afterRoots = [];
+  const files = [];
+  const summary = { files: 0, insertions: 0, deletions: 0 };
+  let truncated = false;
+
+  roots.forEach((root, index) => {
+    if (!root.path || !fs.existsSync(root.path)) {
+      afterRoots.push({
+        ...root,
+        afterTree: null,
+        afterCommit: null,
+        missing: true,
+        stats: { files: 0, insertions: 0, deletions: 0 },
+        patchBytes: 0,
+      });
+      return;
+    }
+    const { tree, commit } = snapshot(root.path, {
+      ref: `${refBase(projectDir, state.id)}/end-${index}`,
+      message: `sdiff end ${state.id} ${root.name || index}`,
+      parent: root.beforeCommit || null,
+    });
+    const patch = diffTrees(root.beforeTree, tree, { context });
+    const parsed = parsePatch(patch);
+    writeTurnPatch(projectDir, state.id, patch, { rootIndex: index, totalRoots: roots.length });
+    afterRoots.push({
+      ...root,
+      afterTree: tree,
+      afterCommit: commit,
+      missing: false,
+      stats: parsed.summary,
+      truncated: parsed.truncated,
+      patchBytes: Buffer.byteLength(patch, 'utf8'),
+    });
+    for (const changed of parsed.files) {
+      files.push({
+        path: changed.path,
+        oldPath: changed.oldPath,
+        status: changed.status,
+        insertions: changed.insertions,
+        deletions: changed.deletions,
+        binary: Boolean(changed.binary),
+        image: Boolean(changed.image),
+        root: index,
+      });
+    }
+    summary.files += parsed.summary.files;
+    summary.insertions += parsed.summary.insertions;
+    summary.deletions += parsed.summary.deletions;
+    truncated = truncated || parsed.truncated;
   });
-  const patch = diffTrees(state.beforeTree, tree, { context });
-  const parsed = parsePatch(patch);
+
+  const primary = afterRoots[0] || {
+    path: projectDir,
+    name: projectName(projectDir),
+    beforeTree: state.beforeTree,
+    afterTree: null,
+    beforeCommit: state.beforeCommit,
+    afterCommit: null,
+  };
   const finishedAt = new Date().toISOString();
 
   const turn = {
@@ -157,26 +321,19 @@ function persistFinishedTurn(projectDir, state, file, { label = '', auto = false
     label: label || state.label || '',
     startedAt: state.startedAt,
     finishedAt,
-    beforeTree: state.beforeTree,
-    afterTree: tree,
-    beforeCommit: state.beforeCommit,
-    afterCommit: commit,
-    stats: parsed.summary,
-    files: parsed.files.map((f) => ({
-      path: f.path,
-      oldPath: f.oldPath,
-      status: f.status,
-      insertions: f.insertions,
-      deletions: f.deletions,
-      binary: Boolean(f.binary),
-      image: Boolean(f.image),
-    })),
-    truncated: parsed.truncated,
+    roots: afterRoots,
+    // Kept for readers that predate multi-root turns: the primary root.
+    beforeTree: primary.beforeTree,
+    afterTree: primary.afterTree,
+    beforeCommit: primary.beforeCommit,
+    afterCommit: primary.afterCommit,
+    stats: summary,
+    files,
+    truncated,
     auto,
   };
 
   writeJsonAtomic(turnJsonPath(projectDir, turn.id), turn);
-  writeTurnPatch(projectDir, turn.id, patch);
   unlinkStateFile(file);
   return turn;
 }
@@ -193,26 +350,101 @@ function closeLegacyState(projectDir) {
   }
 }
 
+function rootSnapshot(projectDir, state, root) {
+  const { tree, commit } = snapshot(root.path, {
+    ref: `${refBase(projectDir, state.id)}/begin-${root.index}`,
+    message: `sdiff begin ${state.id} ${root.name || root.index}`,
+    parent: root.parent || null,
+  });
+  return { tree, commit };
+}
+
 /**
- * Snapshot the work tree as the start of a new turn. If this session's previous
- * turn was never finished (agent forgot), close it first so history stays truthful.
- * A leftover pre-session singleton state is also closed so it cannot be claimed
- * by a later finish from another conversation.
+ * Start a turn, or fold the current directory into the open turn of this
+ * session. A conversation that edits several projects gets one turn: each
+ * project is snapshotted before it is touched and the roots are diffed at
+ * finish time.
+ *
+ * Re-beginning the primary root (the first one) still closes the previous
+ * turn and starts a new one — the historical guard against a forgotten
+ * finish. Re-beginning a secondary root is idempotent so a half-done edit is
+ * never swallowed by a new baseline.
  */
-export function beginTurn(projectDir, { label = '', autoClose = true, sessionId } = {}) {
+export function beginTurn(projectDir, { label = '', autoClose = true, sessionId, forceNew = false } = {}) {
   projectDir = normalizeProjectDir(projectDir);
   sessionId = requireSessionId(sessionId);
   ensureStore();
   let autoClosed = null;
-  if (autoClose) {
-    const openFile = sessionStatePath(projectDir, sessionId);
-    if (readJson(openFile)) {
-      try {
-        autoClosed = persistFinishedTurn(projectDir, readJson(openFile), openFile, { auto: true });
-      } catch {
-        unlinkStateFile(openFile);
+
+  if (!forceNew) {
+    const open = openSession(sessionId);
+    if (open) {
+      const state = open.state;
+      const roots = normalizeRoots(state);
+      const existing = roots.find((root) => root.path === projectDir);
+      if (existing) {
+        if (projectDir === normalizeProjectDir(state.project) && autoClose) {
+          try {
+            autoClosed = persistFinishedTurn(state.project, state, open.file, { auto: true });
+          } catch {
+            unlinkStateFile(open.file);
+          }
+          // Fall through and start a fresh turn below.
+        } else {
+          return {
+            id: state.id,
+            sessionId,
+            startedAt: state.startedAt,
+            beforeTree: existing.beforeTree,
+            roots,
+            joined: true,
+            unchanged: true,
+            autoClosed: null,
+          };
+        }
+      } else {
+        const parent = lastCommitFor(`refs/turns/${projectHash(state.project)}/`);
+        const startedAt = new Date().toISOString();
+        const { tree, commit } = rootSnapshot(state.project, state, {
+          path: projectDir,
+          name: projectName(projectDir),
+          index: roots.length,
+          parent,
+        });
+        const root = {
+          path: projectDir,
+          name: projectName(projectDir),
+          beforeTree: tree,
+          beforeCommit: commit,
+          startedAt,
+        };
+        const nextRoots = [...roots, root];
+        state.roots = nextRoots;
+        saveState(state);
+        return {
+          id: state.id,
+          sessionId,
+          startedAt: state.startedAt,
+          beforeTree: tree,
+          roots: nextRoots,
+          joined: true,
+          root,
+          autoClosed: null,
+        };
       }
     }
+  } else {
+    const open = openSession(sessionId);
+    if (open) {
+      try {
+        autoClosed = persistFinishedTurn(open.state.project, open.state, open.file, { auto: true });
+      } catch {
+        unlinkStateFile(open.file);
+      }
+    }
+  }
+
+  if (autoClose) {
     const closedLegacy = closeLegacyState(projectDir);
     if (!autoClosed) autoClosed = closedLegacy;
   }
@@ -220,12 +452,20 @@ export function beginTurn(projectDir, { label = '', autoClose = true, sessionId 
   const id = turnId();
   const startedAt = new Date().toISOString();
   const parent = lastCommitFor(`refs/turns/${projectHash(projectDir)}/`);
-  const { tree, commit } = snapshot(projectDir, {
-    ref: `${refBase(projectDir, id)}/begin`,
-    message: `sdiff begin ${id}`,
+  const { tree, commit } = rootSnapshot(projectDir, { id }, {
+    path: projectDir,
+    name: projectName(projectDir),
+    index: 0,
     parent,
   });
-  saveState(projectDir, {
+  const roots = [{
+    path: projectDir,
+    name: projectName(projectDir),
+    beforeTree: tree,
+    beforeCommit: commit,
+    startedAt,
+  }];
+  saveState({
     id,
     sessionId,
     label,
@@ -234,24 +474,24 @@ export function beginTurn(projectDir, { label = '', autoClose = true, sessionId 
     startedAt,
     beforeTree: tree,
     beforeCommit: commit,
+    roots,
   });
-  return { id, sessionId, startedAt, beforeTree: tree, autoClosed };
+  return { id, sessionId, startedAt, beforeTree: tree, roots, autoClosed };
 }
 
 /**
- * Snapshot the work tree as the end of this session's open turn, compute the
- * diff and persist it. Idempotent: finishing twice within the reuse window
- * returns the already-closed turn instead of failing. A leftover unscoped
- * (pre-session) state is claimed by the first finish that has no session file.
+ * Snapshot every root of this session's open turn and persist the diff.
+ * Works from any registered root (not only the primary one). Idempotent within
+ * the reuse window; a missing root is marked instead of aborting the turn.
  */
 export function finishTurn(projectDir, { label = '', auto = false, context = 3, sessionId } = {}) {
   projectDir = normalizeProjectDir(projectDir);
   sessionId = requireSessionId(sessionId);
   ensureStore();
 
-  const sessionFile = sessionStatePath(projectDir, sessionId);
-  let state = readJson(sessionFile);
-  let file = sessionFile;
+  const open = openSession(sessionId);
+  let state = open?.state || null;
+  let file = open?.file || null;
   if (!state) {
     const legacyFile = legacyStatePath(projectDir);
     const legacy = readJson(legacyFile);
@@ -261,30 +501,64 @@ export function finishTurn(projectDir, { label = '', auto = false, context = 3, 
     }
   }
   if (!state) {
-    const last = lastTurnForSession(projectDir, sessionId);
-    if (last && Date.now() - new Date(last.finishedAt).getTime() < REUSE_WINDOW_MS) {
-      return { ...last, reused: true };
+    const recent = recentTurnForSession(sessionId, { projectDir });
+    if (recent && Date.now() - new Date(recent.finishedAt).getTime() < REUSE_WINDOW_MS) {
+      return { ...recent, reused: true };
     }
     throw new Error(`没有会话 ${sessionId} 的进行中轮次。请先在改文件之前运行 \`sdiff begin --session ${sessionId}\`。`);
   }
 
-  return persistFinishedTurn(projectDir, { ...state, sessionId }, file, { label, auto, context });
+  return persistFinishedTurn(state.project, { ...state, sessionId }, file, { label, auto, context });
 }
 
-/** Full file list with hunks for rendering, optionally regenerated with N context lines. */
+/**
+ * Full file list with hunks for rendering, regenerated with N context lines
+ * when asked. Files carry the index of the root they were changed in.
+ */
 export function turnPayload(projectDir, turn, { context } = {}) {
   projectDir = normalizeProjectDir(projectDir);
-  let patch = readTurnPatch(projectDir, turn.id);
-  if (context !== undefined && context !== null && Number(context) !== 3) {
-    patch = diffTrees(turn.beforeTree, turn.afterTree, { context: Number(context) });
-  }
-  const parsed = patch ? parsePatch(patch) : { files: [], summary: turn.stats, truncated: false };
+  const roots = normalizeRoots(turn);
+  const rootCount = roots.length || 1;
+  const requested = context === undefined || context === null ? 3 : Number(context);
+  const files = [];
+  const summary = { files: 0, insertions: 0, deletions: 0 };
+  let truncated = false;
+  let patchBytes = 0;
+
+  roots.forEach((root, index) => {
+    let patch = readTurnPatch(projectDir, turn.id, { rootIndex: index, totalRoots: rootCount });
+    if (!patch && root.beforeTree && root.afterTree) {
+      // Patch file missing or written by an older version: recompute.
+      patch = diffTrees(root.beforeTree, root.afterTree, { context: requested });
+    } else if (requested !== 3 && root.beforeTree && root.afterTree) {
+      patch = diffTrees(root.beforeTree, root.afterTree, { context: requested });
+    }
+    const parsed = patch
+      ? parsePatch(patch)
+      : { files: [], summary: { files: 0, insertions: 0, deletions: 0 }, truncated: false };
+    for (const file of parsed.files) {
+      files.push({ ...file, root: index, rootPath: root.path });
+    }
+    summary.files += parsed.summary.files;
+    summary.insertions += parsed.summary.insertions;
+    summary.deletions += parsed.summary.deletions;
+    truncated = truncated || parsed.truncated || Boolean(root.truncated);
+    patchBytes += Buffer.byteLength(patch, 'utf8');
+  });
+
   return {
-    turn,
-    files: parsed.files,
-    summary: parsed.summary,
-    truncated: parsed.truncated,
-    patchBytes: Buffer.byteLength(patch, 'utf8'),
+    turn: { ...turn, roots },
+    roots: roots.map((root, index) => ({
+      index,
+      path: root.path,
+      name: root.name || projectName(root.path || ''),
+      stats: root.stats || { files: 0, insertions: 0, deletions: 0 },
+      missing: Boolean(root.missing),
+    })),
+    files,
+    summary,
+    truncated,
+    patchBytes,
   };
 }
 
@@ -316,6 +590,7 @@ export function listProjects() {
         startedAt: t.startedAt,
         finishedAt: t.finishedAt,
         stats: t.stats,
+        roots: normalizeRoots(t).length || 1,
       })),
     });
   }
@@ -324,9 +599,17 @@ export function listProjects() {
 }
 
 function deleteTurn(projectDir, turn) {
-  try { fs.unlinkSync(turnJsonPath(projectDir, turn.id)); } catch {}
-  try { fs.unlinkSync(turnPatchPath(projectDir, turn.id)); } catch {}
-  deleteRefs(`refs/turns/${projectHash(projectDir)}/${turn.id}/`);
+  const dir = projectDirPath(projectDir);
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch {}
+  for (const name of names) {
+    if (name === `${turn.id}.json`) {
+      try { fs.unlinkSync(path.join(dir, name)); } catch {}
+    } else if (name.startsWith(`${turn.id}.`) && name.endsWith('.patch.gz')) {
+      try { fs.unlinkSync(path.join(dir, name)); } catch {}
+    }
+  }
+  deleteRefs(`${refBase(projectDir, turn.id)}/`);
 }
 
 /** Delete all but the newest `keep` turns of a project. Returns the count removed. */

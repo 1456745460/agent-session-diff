@@ -361,7 +361,7 @@ function renderSplitPanes(hunks, lang, budget) {
 
 function imageCompare(file) {
   const q = (side) =>
-    `/api/raw?turn=${encodeURIComponent(state.data.turn.id)}&path=${encodeURIComponent(file.path)}&side=${side}`;
+    `/api/raw?turn=${encodeURIComponent(state.data.turn.id)}&path=${encodeURIComponent(file.path)}&side=${side}&root=${file.root || 0}`;
   const before = file.status !== 'A' ? `<figure><figcaption>编码前</figcaption><img src="${q('old')}" alt="变更前的 ${esc(file.path)}"></figure>` : '';
   const after = file.status !== 'D' ? `<figure><figcaption>改完后</figcaption><img src="${q('new')}" alt="变更后的 ${esc(file.path)}"></figure>` : '';
   return `<div class="file-note image-compare">${before}${after}</div>`;
@@ -445,16 +445,69 @@ function persistPrefs() {
   localStorageSet('sdiff.sidebarWidth', String(state.sidebarWidth));
 }
 
+function rootsOf(data = state.data) {
+  if (data?.roots?.length) return data.roots;
+  return [{
+    index: 0,
+    path: data?.project?.path || '',
+    name: data?.project?.name || '',
+    stats: data?.summary,
+  }];
+}
+
+function rootOf(file) {
+  const roots = rootsOf();
+  return roots[file?.root || 0] || roots[0] || {};
+}
+
+function displayPath(dir) {
+  const home = state.data?.home || '';
+  if (home && dir && dir.startsWith(home)) return `~${dir.slice(home.length)}`;
+  return dir || '';
+}
+
 function renderSidebar() {
   const list = $('#file-list');
   const files = state.files || [];
   const filter = state.filter.trim().toLowerCase();
+  const roots = rootsOf();
   const visible = files
     .map((file, index) => ({ file, index }))
     .filter(({ file }) => !filter || file.path.toLowerCase().includes(filter));
 
-  list.innerHTML = visible
-    .map(({ file, index }) => {
+  const groups = new Map();
+  for (const item of visible) {
+    const key = item.file.root || 0;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  const multiRoot = roots.length > 1;
+  const parts = [];
+  for (const [rootIndex, items] of groups) {
+    const root = roots[rootIndex] || { name: '', path: '', stats: {} };
+    if (multiRoot) {
+      const stats = items.reduce(
+        (acc, { file }) => {
+          acc.insertions += file.insertions || 0;
+          acc.deletions += file.deletions || 0;
+          return acc;
+        },
+        { insertions: 0, deletions: 0 },
+      );
+      const scope = root.missing ? ' · 已不可用' : '';
+      parts.push(
+        `<li class="file-group" role="presentation">` +
+        `<div class="file-group-head" title="${esc(root.path)}">` +
+        `<span class="file-group-line">` +
+        `<span class="file-group-name">${esc(root.name || displayPath(root.path) || '项目')}</span>` +
+        `<span class="file-group-stats">${items.length} 文件 <span class="add">+${stats.insertions}</span> <span class="del">−${stats.deletions}</span></span>` +
+        `</span>` +
+        `<span class="file-group-path">${esc(displayPath(root.path))}${scope}</span>` +
+        `</div></li>`,
+      );
+    }
+    for (const { file, index } of items) {
       // The sidebar never shows a directory: the full path lives in the title
       // and above the code, so same-named files stay distinguishable there.
       const name = fileName(file);
@@ -462,20 +515,23 @@ function renderSidebar() {
         ? '二进制'
         : `<span class="add">+${file.insertions ?? 0}</span> <span class="del">−${file.deletions ?? 0}</span>`;
       const current = index === state.current ? ' aria-current="true"' : '';
-      return (
+      const title = multiRoot ? `${root.name || ''} · ${absolutePath(file)}` : absolutePath(file);
+      parts.push(
         `<li><button type="button" class="file-item" data-index="${index}"${current}>` +
         `<span class="badge" data-status="${esc(file.status)}" role="img" aria-label="${esc(statusName(file))}"></span>` +
-        `<span class="name" title="${esc(file.path)}">${esc(name)}</span>` +
+        `<span class="name" title="${esc(title)}">${esc(name)}</span>` +
         `<span class="nums">${nums}</span>` +
-        `</button></li>`
+        `</button></li>`,
       );
-    })
-    .join('');
+    }
+  }
+  list.innerHTML = parts.join('');
 
   const summary = state.data?.summary || { files: 0, insertions: 0, deletions: 0 };
   $('#file-count').textContent = filter
     ? `${visible.length} / ${files.length} 个文件`
-    : `${files.length} 文件 +${summary.insertions} −${summary.deletions}`;
+    : `${files.length} 文件 +${summary.insertions} −${summary.deletions}` +
+      (multiRoot ? ` · ${roots.length} 个项目` : '');
 
   state.visible = visible.map(({ index }) => index);
 
@@ -499,8 +555,9 @@ function renderTurnSelect() {
         const when = new Date(turn.startedAt).toLocaleString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
         const stats = `${turn.stats?.files || 0} 文件 +${turn.stats?.insertions || 0} −${turn.stats?.deletions || 0}`;
         const label = (turn.label || '').trim();
-        const text = [when, group.name, stats, label].filter(Boolean).join(' · ');
-        if (turn.id === data.turn?.id) selectedParts = { when, project: group.name || '', stats, label };
+        const projects = (turn.roots || 1) > 1 ? `${turn.roots} 个项目` : '';
+        const text = [when, group.name, projects, stats, label].filter(Boolean).join(' · ');
+        if (turn.id === data.turn?.id) selectedParts = { when, project: group.name || '', projects, stats, label };
         const selected = turn.id === data.turn?.id ? ' selected' : '';
         return `<option value="${esc(turn.id)}"${selected}>${esc(text)}</option>`;
       })
@@ -532,12 +589,14 @@ function renderTurnFace(parts) {
   add('turn-face-when', parts.when);
   if (parts.project) segments.push('<span class="turn-face-sep">·</span>');
   add('turn-face-project', parts.project);
+  if (parts.projects) segments.push('<span class="turn-face-sep">·</span>');
+  add('turn-face-project', parts.projects);
   if (parts.stats) segments.push('<span class="turn-face-sep">·</span>');
   add('turn-face-stats', parts.stats);
   if (parts.label) segments.push('<span class="turn-face-sep">·</span>');
   add('turn-face-label', parts.label);
   face.innerHTML = segments.join('');
-  picker.title = [parts.when, parts.project, parts.stats, parts.label].filter(Boolean).join(' · ');
+  picker.title = [parts.when, parts.project, parts.projects, parts.stats, parts.label].filter(Boolean).join(' · ');
 }
 
 function renderSummary() {
@@ -547,7 +606,7 @@ function renderSummary() {
 }
 
 function absolutePath(file) {
-  const root = state.data?.project?.path || '';
+  const root = rootOf(file).path || state.data?.project?.path || '';
   if (!root) return file.path;
   return root.endsWith('/') ? `${root}${file.path}` : `${root}/${file.path}`;
 }
@@ -632,10 +691,15 @@ function renderAll() {
     return;
   }
 
-  projectName.textContent = `${data.project?.name || ''} · 本回合编码前 vs 改完后`;
-  document.title = `${data.project?.name || 'Session Diff'} · 本回合变更`;
+  projectName.textContent = rootsOf(data).length > 1
+    ? `${data.project?.name || ''} 等 ${rootsOf(data).length} 个项目 · 本回合编码前 vs 改完后`
+    : `${data.project?.name || ''} · 本回合编码前 vs 改完后`;
+  document.title = rootsOf(data).length > 1
+    ? `${data.project?.name || 'Session Diff'} 等 ${rootsOf(data).length} 个项目 · 本回合变更`
+    : `${data.project?.name || 'Session Diff'} · 本回合变更`;
 
   const files = [...(data.files || [])].sort((a, b) =>
+    (a.root || 0) - (b.root || 0) ||
     a.path.localeCompare(b.path, 'en', { numeric: true, sensitivity: 'base' }),
   );
   state.files = files;
@@ -691,10 +755,10 @@ async function load(turnId, { pushUrl = true } = {}) {
 
 const blobTextCache = new Map();
 
-function blobText(turnId, filePath, side) {
-  const key = `${turnId}\u0000${filePath}\u0000${side}`;
+function blobText(turnId, filePath, side, root = 0) {
+  const key = `${turnId}\u0000${filePath}\u0000${side}\u0000${root}`;
   if (!blobTextCache.has(key)) {
-    const query = new URLSearchParams({ turn: turnId, path: filePath, side });
+    const query = new URLSearchParams({ turn: turnId, path: filePath, side, root: String(root) });
     blobTextCache.set(key, api(`/api/file?${query}`).then((data) => data.text ?? '').catch(() => null));
   }
   return blobTextCache.get(key);
@@ -756,8 +820,8 @@ async function ensureFullFile(index = state.current) {
   if (!turn || !canExpand(file) || file.full || file.fullFailed || file.fullLoading) return;
   file.fullLoading = true;
   const [oldText, newText] = await Promise.all([
-    file.status === 'A' ? '' : blobText(turn.id, file.oldPath || file.path, 'old'),
-    file.status === 'D' ? '' : blobText(turn.id, file.path, 'new'),
+    file.status === 'A' ? '' : blobText(turn.id, file.oldPath || file.path, 'old', file.root || 0),
+    file.status === 'D' ? '' : blobText(turn.id, file.path, 'new', file.root || 0),
   ]);
   file.fullLoading = false;
   if (oldText === null || newText === null) {

@@ -37,11 +37,16 @@ sdiff doctor
 
 并行 agent 操作同一项目时，必须带上**当前对话的稳定会话 id**（ThinkRail / pi 用 `$PI_SESSION_ID`），否则会误收尾别人的基线。同一对话的 `begin` 和 `finish` 用同一个 id。
 
+同一轮对话改了多个项目目录时，仍是一轮：在另一个项目目录**改文件之前**再跑一次同样的 `begin`，该目录会自动并入当前轮次；`finish` 一次收尾全部项目。
+
 ```bash
 # 1. 改文件之前：记录本轮起点
 sdiff begin -l "实现登录页" --session "$PI_SESSION_ID"
 
 # 2. 正常改代码（不用 track，也不用管改了哪些文件）
+
+# 2b. 还要改另一个项目？进那个目录，改文件前再 begin 一次
+cd ../other-project && sdiff begin --session "$PI_SESSION_ID"
 
 # 3. 收尾：记录终点、算差异、起本地服务并打开页面
 sdiff finish --session "$PI_SESSION_ID"
@@ -52,7 +57,8 @@ sdiff finish --session "$PI_SESSION_ID"
 `finish` 的输出：
 
 ```
-✓ 本轮 3 个文件  +42 −7
+✓ 本轮 5 个文件  +42 −7
+  项目 2 个：session-diff-git、pi 提示词
   轮次 20261203-180444-7c65de
   查看 http://127.0.0.1:4399/?turn=20261203-180444-7c65de
 ```
@@ -76,6 +82,7 @@ sdiff version                      # 版本号
 - `--path <dir>`：对指定目录操作（默认当前目录）
 - `-l, --label`：给这一轮起个名字，显示在页面和下拉里
 - `--session <id>`：当前对话的稳定会话 id；`begin` / `finish` 必需（可用 `SDIFF_SESSION` 或 `PI_SESSION_ID` 代替）
+- `--new`：`begin` 时强制结束当前会话的开放轮次并另起一轮
 - `--no-open`：`finish` 不自动打开浏览器
 - `SDIFF_HOME`：数据目录（默认 `~/.session-diff-git`）
 - `SDIFF_PORT`：端口（默认 `4399`）
@@ -89,7 +96,7 @@ sdiff version                      # 版本号
 ## 本回合变更复查（强制）
 
 本回合只要会改文件，必须：
-1. 改文件之前运行 `sdiff begin -l "<本回合任务一句话>" --session "<当前对话会话id>"`
+1. 改文件之前运行 `sdiff begin -l "<本回合任务一句话>" --session "<当前对话会话id>"`；本回合还要改别的项目目录时，进入那个目录、改文件前再执行一次（会自动并入本轮）
 2. 正常编码
 3. 收尾运行 `sdiff finish --session "<当前对话会话id>"`，并在最终回复里给出它打印的链接
 
@@ -101,7 +108,7 @@ sdiff version                      # 版本号
 CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 
 - **并排 / 统一**、同步滚动、收起未更改、行号、文件路径、字体、字号、上/下一个差异；并排时左右两栏是各自独立的滚动区，各有常驻可见的细滚动条，同步滚动开关只决定滚一侧时另一侧是否跟随（按行锚点对齐），不改布局；未勾选「收起未更改」时按整份文件显示（12,000 行内），勾选后只看差异块；设定记在 localStorage
-- 侧栏：改动概括、可筛选文件列表（只显示文件名，悬浮看完整路径）、可拖宽度；点文件一次只看那一个（打开一轮自动选中第一个）
+- 侧栏：改动概括、可筛选文件列表（只显示文件名，悬浮看完整路径）、可拖宽度；**跨项目轮次按项目分组**，组头是项目名 + 路径 + 该项目的文件数与增删；点文件一次只看那一个（打开一轮自动选中第一个）
 - 代码上方显示文件的绝对路径，点击复制到剪贴板
 - 语法高亮、并排时词级高亮、图片前后对比、二进制文件提示
 - 轮次下拉：按项目分组、宽度随窗口、长文案尾部省略，永远看当时的 before vs after
@@ -117,9 +124,10 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 ├── objects.git/                    # 所有项目共享的裸对象库
 │   └── refs/turns/<project>/<id>/  # begin 和 end 两个 commit（GC 锚点）
 ├── indexes/<project>.index         # 每项目一个持久 index（stat cache）
-├── state/<project>/<session>.json  # 该会话进行中的轮次（并行隔离）
-├── turns/<project>/<id>.json       # 轮次元数据
-├── turns/<project>/<id>.patch.gz   # 这一轮的 patch
+├── state/<project>/<session>.json  # 该会话进行中的轮次（含本轮所有项目根）
+├── turns/<project>/<id>.json       # 轮次元数据（roots + 各根的文件列表）
+├── turns/<project>/<id>.patch.gz   # 单项目轮次的 patch
+├── turns/<project>/<id>.<n>.patch.gz  # 多项目轮次：每个根一份 patch
 └── runtime.json                    # 当前服务端口 / pid
 ```
 
@@ -134,7 +142,9 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 
 ## 已知取舍
 
-- **被 `.gitignore` 忽略的文件不进快照**。改了 `target/`、`dist/` 这类产物不会出现在 diff 里。
+- **跨项目轮次需要每个目录在改动前先 `begin`**。没登记过的目录无法追溯基线，页面也不会凭空出现它。
+- 一个轮次归属第一个 `begin` 的项目（轮次下拉、`sdiff list`、`sdiff clean` 都按它归档），其它项目只是本轮的一个根。
+- 被 `.gitignore` 忽略的文件不进快照。改了 `target/`、`dist/` 这类产物不会出现在 diff 里。
 - **嵌套的 git 仓库只记 gitlink**，不记内部文件内容。
 - **首次快照会写全量对象**：65MB 项目约 2.6s；之后每轮 0.05s 左右。
 - 轮次数据会累积：页面顶部「清理历史」只保留今天的轮次；`sdiff clean --keep N` 按数量保留最近 N 轮。

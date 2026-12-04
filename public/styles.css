@@ -536,6 +536,58 @@ select {
 .file-item .nums .add { color: var(--add-fg); }
 .file-item .nums .del { color: var(--del-fg); }
 
+/* 多项目轮次：每个根一个分组标题，文件名前不再重复项目名。 */
+.file-group {
+  list-style: none;
+  padding: 10px 8px 4px;
+}
+.file-group:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+.file-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 0 2px;
+}
+.file-group-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.file-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fg-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-group-path {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* 长路径保留尾部（项目名所在位置）。 */
+  direction: rtl;
+  text-align: left;
+}
+.file-group-stats {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.file-group-stats .add { color: var(--add-fg); }
+.file-group-stats .del { color: var(--del-fg); }
+
 /* 文件状态图标。图标存在 CSS token 里，data-status 决定用哪一个，颜色跟随 currentColor。 */
 :root {
   --icon-status-add: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M10.4 3.4h3.2v6.9h6.9v3.2h-6.9v6.9h-3.2v-6.9H3.4v-3.2h7z'/%3E%3C/svg%3E");

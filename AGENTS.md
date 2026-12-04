@@ -5,7 +5,7 @@
 入口（不要用 `/usr/bin/sdiff`）：
 `node ~/.codex/skills/session-diff-git/bin/sdiff.js`
 
-1. 改文件前：`sdiff begin -l "<本回合任务一句话>" --session "<当前对话会话id>"`（每轮重新 begin）
+1. 改文件前：`sdiff begin -l "<本回合任务一句话>" --session "<当前对话会话id>"`（每轮重新 begin）。本回合还要改别的项目目录时，进入那个目录、改文件前再执行一次同样的 begin，会自动并入本轮
 2. 正常编码；不要用 `git diff` 冒充本回合 diff
 3. 收尾：`sdiff finish --session "<当前对话会话id>"`，回复给出它打印的链接，并说明这是本回合编码前 vs 改完后的差异
 

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +13,8 @@ import {
   listProjects,
   listTurns,
   listTurnsBeforeToday,
+  normalizeRoots,
+  normalizeTurnFiles,
   turnPayload,
 } from './turns.js';
 
@@ -85,6 +88,7 @@ function projectTurns(projectDir, limit = 60) {
     startedAt: t.startedAt,
     finishedAt: t.finishedAt,
     stats: t.stats,
+    roots: normalizeRoots(t).length || 1,
     status: t.status || 'done',
   }));
 }
@@ -113,7 +117,9 @@ function bootstrapData({ turnId, projectDir }) {
     })),
     project: { path: turn.project, name: turn.projectName },
     turns: projectTurns(turn.project),
-    turn,
+    turn: payload.turn,
+    roots: payload.roots,
+    home: os.homedir(),
     files: payload.files,
     summary: payload.summary,
     truncated: payload.truncated,
@@ -122,13 +128,28 @@ function bootstrapData({ turnId, projectDir }) {
   };
 }
 
-function guardPath(turn, filePath) {
+/** Path whitelist of one root, so /api/file cannot read arbitrary paths. */
+function guardPath(turn, filePath, rootIndex = 0) {
   const allowed = new Set();
-  for (const file of turn.files) {
+  for (const file of normalizeTurnFiles(turn)) {
+    if (file.root !== rootIndex) continue;
     if (file.path) allowed.add(file.path);
     if (file.oldPath) allowed.add(file.oldPath);
   }
   return allowed.has(filePath);
+}
+
+function rootIndexParam(url) {
+  const raw = url.searchParams.get('root');
+  if (raw === null || raw === '') return 0;
+  const index = Number(raw);
+  return Number.isInteger(index) && index >= 0 ? index : 0;
+}
+
+function rootTree(turn, rootIndex, side) {
+  const root = normalizeRoots(turn)[rootIndex];
+  if (!root) return null;
+  return side === 'old' ? root.beforeTree : root.afterTree;
 }
 
 async function handleApi(req, res, url, state) {
@@ -167,7 +188,8 @@ async function handleApi(req, res, url, state) {
       context: context === null ? undefined : Number(context),
     });
     sendJson(res, 200, {
-      turn,
+      turn: payload.turn,
+      roots: payload.roots,
       files: payload.files,
       summary: payload.summary,
       truncated: payload.truncated,
@@ -180,12 +202,13 @@ async function handleApi(req, res, url, state) {
     const id = url.searchParams.get('turn');
     const filePath = url.searchParams.get('path');
     const side = url.searchParams.get('side') === 'old' ? 'old' : 'new';
+    const rootIndex = rootIndexParam(url);
     const turn = id ? findTurn(id) : null;
-    if (!turn || !filePath || !guardPath(turn, filePath)) {
+    if (!turn || !filePath || !guardPath(turn, filePath, rootIndex)) {
       sendJson(res, 404, { error: 'file not found' });
       return true;
     }
-    const tree = side === 'old' ? turn.beforeTree : turn.afterTree;
+    const tree = rootTree(turn, rootIndex, side);
     const blob = readBlob(tree, filePath);
     if (blob === null) {
       sendJson(res, 404, { error: 'blob not found' });
@@ -199,12 +222,13 @@ async function handleApi(req, res, url, state) {
     const id = url.searchParams.get('turn');
     const filePath = url.searchParams.get('path');
     const side = url.searchParams.get('side') === 'old' ? 'old' : 'new';
+    const rootIndex = rootIndexParam(url);
     const turn = id ? findTurn(id) : null;
-    if (!turn || !filePath || !guardPath(turn, filePath)) {
+    if (!turn || !filePath || !guardPath(turn, filePath, rootIndex)) {
       sendText(res, 404, 'not found');
       return true;
     }
-    const tree = side === 'old' ? turn.beforeTree : turn.afterTree;
+    const tree = rootTree(turn, rootIndex, side);
     const blob = readBlob(tree, filePath);
     if (blob === null) {
       sendText(res, 404, 'not found');

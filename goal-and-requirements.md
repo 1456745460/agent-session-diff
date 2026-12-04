@@ -28,7 +28,8 @@ agent 干完活，工作区里堆着十几轮改动，`git diff` 只能看到「
 ## Capabilities
 
 - `sdiff begin` / `sdiff finish`：一轮两个快照，只写 git 对象和隐藏 ref，不复制文件；同一轮重复 finish 不会产生错误。必须带当前对话的稳定会话 id（`--session`，或环境变量 `SDIFF_SESSION` / `PI_SESSION_ID`），进行中状态按「项目 × 会话」隔离，并行 agent 不会收尾或复用别人的基线。漏传会话 id 则拒绝执行，不退回每项目一份状态。
-- 浏览器里看这一轮：CodeBuddy 深色设定页；并排/统一、同步滚动、收起未更改、行号、文件路径、字体、字号、差异块导航；侧栏只列文件名（悬浮看完整路径），代码上方显示可点击复制的绝对路径；未勾选「收起未更改」时按整份文件渲染（12,000 行内），勾选后回到紧凑差异块；语法高亮、词级变更、图片前后对比、二进制提示。查看设定记在 localStorage。
+- 跨项目轮次：同一会话在多个独立项目目录里改文件时，只要在每个目录**改文件前**各跑一次 `begin`，后一个目录会自动并入当前轮次（输出「已并入本轮」）；`finish` 在任一个登记过的目录都能收尾全部根。主项目 = 第一个 `begin` 的目录，轮次仍归档在它下面，轮次下拉、`sdiff list`、`clean` 的分组不变。某个根已被删/移则跳过并标记 `missing`，其它根照常。`--new` 可强制结束当前轮并另起一轮。
+- 浏览器里看这一轮：CodeBuddy 深色设定页；并排/统一、同步滚动、收起未更改、行号、文件路径、字体、字号、差异块导航；侧栏只列文件名（悬浮看完整路径），**多项目轮次按项目分组**（组头 = 项目名 + 绝对路径 + 该项目增删统计，搜索跨全部项目过滤）；代码上方显示可点击复制的绝对路径；未勾选「收起未更改」时按整份文件渲染（12,000 行内），勾选后回到紧凑差异块；语法高亮、词级变更、图片前后对比、二进制提示。查看设定记在 localStorage。
 - 轮次历史：下拉切换任意一轮，永远看当时的 before vs after，不跟工作区最新文件跑。
 - 清理历史：页面顶部按钮先确认再删除所有项目今天以前的轮次（今天的保留），避免轮次下拉越积越长；删除后刷新下拉与当前页面，其他打开的页面通过 SSE 同步刷新。数据仍可按数量用 `sdiff clean --keep N` 清理。
 - 收尾自动起本地服务（单实例，仅 127.0.0.1），页面已打开时自动切到新轮次；没有页面时才开浏览器。
@@ -47,7 +48,8 @@ agent 干完活，工作区里堆着十几轮改动，`git diff` 只能看到「
 ## Tech Notes
 
 - Node.js ≥ 22，运行时零依赖；git ≥ 2.30。
-- 存储：一个裸对象库 `~/.session-diff-git/objects.git` + 每项目一个持久 index + `refs/turns/<project>/<n>`。进行中状态在 `state/<project>/<sessionKey>.json`（会话 id 的 sha1 前 12 位）；升级前遗留的 `state/<project>.json` 由下一次 begin 收尾，或被首次带会话的 finish 认领。
+- 存储：一个裸对象库 `~/.session-diff-git/objects.git` + 每项目一个持久 index + `refs/turns/<project>/<n>`。进行中状态在 `state/<project>/<sessionKey>.json`（会话 id 的 sha1 前 12 位），状态里记本轮 `roots`（每个根的路径与 before 快照）；`begin` / `finish` 扫描全部 `state/*/<sessionKey>.json` 找本会话的开放轮次，所以换目录也能并入、收尾。升级前遗留的 `state/<project>.json` 由下一次 begin 收尾，或被首次带会话的 finish 认领。
+- 轮次 JSON 带 `roots: [{path, name, beforeTree, afterTree, ...}]` 与带 `root` 索引的 `files`；同时保留主根的旧字段（`beforeTree`/`afterTree`/`stats`），旧轮次没有 `roots` 时由读取层归一化成单根，页面无感。单根 patch 仍是 `<id>.patch.gz`，多根每个根一份 `<id>.<n>.patch.gz`；`/api/file` 的 `root` 参数决定读哪个根的树。
 - 服务在 `/api/health` 里报告自己的代码根；`sdiff finish/open` 发现端口上的服务来自另一个（已移动或删除的）目录，就先停掉它再从当前代码启动——否则它会从消失的 `public/` 读静态资源，页面只剩 `not found`。静态目录缺失时返回明确报错，而不是裸 404。
 - 前端 vanilla JS + 逐行语法高亮，无构建步骤、无 CDN。页面固定深色（`color-scheme: dark`）；轮次 / 字体 / 字号用原生 `<select>`，能 `appearance: base-select` 的浏览器再套一层深色菜单；轮次用一层会省略的 face 盖住原生 select，长文案不再被切一半。
 - 整份文件视图按需取 `/api/file` 的 old/new 全文，用 patch 行号把全文拼成覆盖整份文件的合成 hunk；行号对不上（载荷截断、编码漂移）就回退差异块视图。渲染上限 12,000 行，超出提示。

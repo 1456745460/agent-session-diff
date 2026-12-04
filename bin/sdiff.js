@@ -9,11 +9,11 @@ import {
   beginTurn,
   cleanTurns,
   finishTurn,
+  findOpenStatesForSession,
   getTurn,
   lastTurn,
   listOpenStates,
   listProjects,
-  readState,
 } from '../src/turns.js';
 import { paths, DEFAULT_PORT, normalizeProjectDir } from '../src/paths.js';
 import { isCurrentService } from '../src/service.js';
@@ -207,8 +207,9 @@ function printHelp() {
   process.stdout.write(`sdiff — 看这一轮对话改了什么
 
 用法：
-  sdiff begin   [-l 说明] [--session id] [--path 目录]   改文件之前：记录本轮起点
-  sdiff finish  [-l 说明] [--session id] [--no-open]     改完之后：记录终点，打开网页
+  sdiff begin   [-l 说明] [--session id] [--path 目录] [--new]
+                                                        改文件之前：记录本轮起点；在另一个项目目录再次执行会并入本轮
+  sdiff finish  [-l 说明] [--session id] [--no-open]     改完之后：记录终点（所有项目一起），打开网页
   sdiff open    [--turn id]                              打开/聚焦本地审查页面
   sdiff serve   [--port 4399]                            只启动本地服务
   sdiff list    [--json]                                 列出所有项目的轮次
@@ -231,11 +232,25 @@ async function cmdBegin(args) {
   const res = beginTurn(dir, {
     label: args.label && args.label !== true ? String(args.label) : '',
     sessionId,
+    forceNew: args.new === true,
   });
-  const note = res.autoClosed
+  const autoNote = res.autoClosed
     ? `（上一轮 ${res.autoClosed.id} 未收尾，已自动结束：${fmtStats(res.autoClosed.stats)}）`
     : '';
-  process.stdout.write(`● 轮次已开始 ${res.id}  会话 ${sessionId}  ${path.basename(dir)}${note}\n`);
+  if (res.joined && res.unchanged) {
+    process.stdout.write(
+      `● 该目录已在本轮 ${res.id} 中，基线不变  ${path.basename(dir)}${autoNote}\n`,
+    );
+    return;
+  }
+  if (res.joined) {
+    process.stdout.write(
+      `● 已并入本轮 ${res.id}  会话 ${sessionId}  ${path.basename(dir)}  ` +
+      `（本轮 ${res.roots.length} 个项目）\n`,
+    );
+    return;
+  }
+  process.stdout.write(`● 轮次已开始 ${res.id}  会话 ${sessionId}  ${path.basename(dir)}${autoNote}\n`);
 }
 
 async function cmdFinish(args) {
@@ -248,6 +263,10 @@ async function cmdFinish(args) {
   const port = Number(args.port || DEFAULT_PORT);
 
   process.stdout.write(`✓ 本轮 ${fmtStats(turn.stats)}  ${turn.reused ? '（已收尾过，直接复用）' : ''}\n`);
+  if (turn.roots?.length > 1) {
+    const names = turn.roots.map((root) => (root.missing ? `${root.name}（已不可用）` : root.name));
+    process.stdout.write(`  项目 ${turn.roots.length} 个：${names.join('、')}\n`);
+  }
   process.stdout.write(`  轮次 ${turn.id}\n`);
 
   try {
@@ -267,10 +286,22 @@ async function cmdFinish(args) {
   }
 }
 
+/** A turn of this conversation may be archived under another project root. */
+function findTurnAnywhere(id) {
+  for (const project of listProjects()) {
+    if (!project.turns.some((turn) => turn.id === id)) continue;
+    const turn = getTurn(project.project, id);
+    if (turn) return turn;
+  }
+  return null;
+}
+
 async function cmdOpen(args) {
   const dir = projectPath(args);
   const port = Number(args.port || DEFAULT_PORT);
-  const turn = args.turn && args.turn !== true ? getTurn(dir, String(args.turn)) : lastTurn(dir);
+  const turn = args.turn && args.turn !== true
+    ? findTurnAnywhere(String(args.turn))
+    : lastTurn(dir);
   if (!turn) {
     process.stdout.write(`还没有轮次。先运行 sdiff begin，改完再 sdiff finish。\n`);
     process.exitCode = 1;
@@ -314,7 +345,8 @@ function cmdList(args) {
     for (const turn of project.turns) {
       const label = turn.label ? ` ${turn.label}` : '';
       const when = fmtTime(turn.startedAt);
-      process.stdout.write(`  ${when}  ${fmtStats(turn.stats)}${label}  ${turn.id}\n`);
+      const roots = (turn.roots || 1) > 1 ? ` · ${turn.roots} 个项目` : '';
+      process.stdout.write(`  ${when}  ${fmtStats(turn.stats)}${roots}${label}  ${turn.id}\n`);
     }
   }
 }
@@ -323,14 +355,16 @@ function cmdStatus(args) {
   const dir = projectPath(args);
   const sessionId = resolveSessionId(args, { required: false });
   const last = lastTurn(dir);
+  const rootNote = (roots) => ((roots?.length || 1) > 1 ? `  ${roots.length} 个项目` : '');
   if (sessionId) {
-    const state = readState(dir, sessionId);
+    const open = findOpenStatesForSession(sessionId);
+    const state = open[0]?.state;
     if (state) {
-      process.stdout.write(`进行中：${state.id}  会话 ${sessionId}  开始于 ${fmtTime(state.startedAt)}\n`);
+      process.stdout.write(`进行中：${state.id}  会话 ${sessionId}  开始于 ${fmtTime(state.startedAt)}${rootNote(state.roots)}\n`);
       return;
     }
     if (last && last.sessionId === sessionId) {
-      process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}\n`);
+      process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}${rootNote(last.roots)}\n`);
       process.stdout.write(`没有进行中的轮次。\n`);
       return;
     }
@@ -341,12 +375,12 @@ function cmdStatus(args) {
   if (open.length) {
     for (const state of open) {
       const sid = state.sessionId ? `  会话 ${state.sessionId}` : '  会话 (无)';
-      process.stdout.write(`进行中：${state.id}${sid}  开始于 ${fmtTime(state.startedAt)}\n`);
+      process.stdout.write(`进行中：${state.id}${sid}  开始于 ${fmtTime(state.startedAt)}${rootNote(state.roots)}\n`);
     }
     return;
   }
   if (last) {
-    process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}\n`);
+    process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}${rootNote(last.roots)}\n`);
     process.stdout.write(`没有进行中的轮次。\n`);
   } else {
     process.stdout.write(`这个项目还没有轮次记录。\n`);

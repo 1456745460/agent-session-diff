@@ -86,3 +86,41 @@ test('clean-turns API removes turns before today and keeps today\'s', async () =
     server.close();
   }
 });
+
+test('bootstrap exposes roots and /api/file reads the requested root', async () => {
+  const { beginTurn, finishTurn } = await import('../src/turns.js');
+  const { normalizeProjectDir } = await import('../src/paths.js');
+  const a = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-api-root-a-'));
+  const b = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-api-root-b-'));
+  fs.writeFileSync(path.join(a, 'index.js'), 'a\n');
+  fs.writeFileSync(path.join(b, 'index.js'), 'b\n');
+
+  beginTurn(a, { sessionId: 'chat-api-roots' });
+  beginTurn(b, { sessionId: 'chat-api-roots' });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'from-a\n');
+  fs.writeFileSync(path.join(b, 'b.txt'), 'from-b\n');
+  const turn = finishTurn(a, { sessionId: 'chat-api-roots' });
+
+  const { server, port } = await startWebServer({ port: 0, recordRuntime: false });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const boot = await (await fetch(`${base}/api/bootstrap?turn=${turn.id}`)).json();
+    assert.equal(boot.roots.length, 2);
+    assert.equal(boot.roots[1].path, normalizeProjectDir(b));
+    assert.ok(boot.home);
+
+    const fileB = boot.files.find((file) => file.root === 1 && file.path === 'b.txt');
+    assert.ok(fileB, 'b.txt belongs to the second root');
+    const newText = await (
+      await fetch(`${base}/api/file?turn=${turn.id}&root=1&path=b.txt&side=new`)
+    ).json();
+    assert.equal(newText.text, 'from-b\n');
+
+    // The same relative path is not readable through the wrong root.
+    const wrongRoot = await fetch(`${base}/api/file?turn=${turn.id}&root=0&path=b.txt&side=new`);
+    assert.equal(wrongRoot.status, 404);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});

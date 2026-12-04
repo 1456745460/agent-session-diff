@@ -7,7 +7,7 @@ import test from 'node:test';
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-turns-'));
 process.env.SDIFF_HOME = HOME;
 
-const { beginTurn, finishTurn, getTurn, listTurns, listOpenStates, cleanTurns, cleanTurnsBeforeToday, listTurnsBeforeToday, readState } = await import('../src/turns.js');
+const { beginTurn, finishTurn, getTurn, listTurns, listOpenStates, cleanTurns, cleanTurnsBeforeToday, listTurnsBeforeToday, readState, turnPayload } = await import('../src/turns.js');
 const { normalizeProjectDir, projectHash } = await import('../src/paths.js');
 
 function project() {
@@ -96,6 +96,10 @@ test('listOpenStates lists every in-progress session', () => {
   const open = listOpenStates(dir);
   const ids = open.map((s) => s.sessionId).sort();
   assert.deepEqual(ids, ['chat-a', 'chat-b']);
+  // Close them: the next tests reuse these session ids, and an open turn from
+  // another project would now be joined by the same conversation.
+  finishTurn(dir, { sessionId: 'chat-a' });
+  finishTurn(dir, { sessionId: 'chat-b' });
 });
 
 test('cleanTurns keeps the newest N', () => {
@@ -156,4 +160,118 @@ test('listTurnsBeforeToday spans every project', () => {
 test('finish without begin fails with a helpful message', () => {
   const dir = project();
   assert.throws(() => finishTurn(dir, { sessionId: 'chat-a' }), /sdiff begin --session chat-a/);
+});
+
+/* ---------------- multi-project turns ---------------- */
+
+test('begin in another project joins this session\'s open turn', () => {
+  const a = project();
+  const b = project();
+  const first = beginTurn(a, { label: '跨项目', sessionId: 'chat-multi' });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'a\n');
+  const second = beginTurn(b, { sessionId: 'chat-multi' });
+  assert.equal(second.id, first.id);
+  assert.equal(second.joined, true);
+  assert.equal(second.roots.length, 2);
+  fs.writeFileSync(path.join(b, 'b.txt'), 'b\n');
+
+  // Finishing from a secondary root closes the whole turn.
+  const turn = finishTurn(b, { sessionId: 'chat-multi' });
+  assert.equal(turn.id, first.id);
+  assert.equal(turn.project, normalizeProjectDir(a));
+  assert.equal(turn.roots.length, 2);
+  assert.equal(turn.stats.files, 2);
+  assert.equal(readState(a, 'chat-multi'), null);
+  assert.equal(listTurns(a).length, 1);
+  assert.equal(listTurns(b).length, 0);
+
+  const paths = turn.files.map((file) => `${file.root}:${file.path}`).sort();
+  assert.deepEqual(paths, ['0:a.txt', '1:b.txt']);
+});
+
+test('beginning a secondary root again keeps its baseline', () => {
+  const a = project();
+  const b = project();
+  beginTurn(a, { sessionId: 'chat-idem' });
+  beginTurn(b, { sessionId: 'chat-idem' });
+  fs.writeFileSync(path.join(b, 'b.txt'), 'b\n');
+  const again = beginTurn(b, { sessionId: 'chat-idem' });
+  assert.equal(again.joined, true);
+  assert.equal(again.unchanged, true);
+
+  const turn = finishTurn(a, { sessionId: 'chat-idem' });
+  assert.equal(turn.roots[1].stats.files, 1, 'b.txt must survive the repeated begin');
+  assert.ok(turn.files.some((file) => file.root === 1 && file.path === 'b.txt'));
+});
+
+test('beginning the primary root again closes and restarts the turn', () => {
+  const a = project();
+  const b = project();
+  const first = beginTurn(a, { label: 'first', sessionId: 'chat-main' });
+  beginTurn(b, { sessionId: 'chat-main' });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'a\n');
+  const second = beginTurn(a, { label: 'second', sessionId: 'chat-main' });
+  assert.ok(second.autoClosed);
+  assert.equal(second.autoClosed.id, first.id);
+  assert.equal(second.autoClosed.roots.length, 2);
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.roots.length, 1);
+
+  fs.writeFileSync(path.join(b, 'b2.txt'), 'b\n');
+  const turn = finishTurn(a, { sessionId: 'chat-main' });
+  assert.equal(turn.roots.length, 1, 'the new turn only contains the primary root');
+});
+
+test('forceNew closes the open turn and starts a new one elsewhere', () => {
+  const a = project();
+  const b = project();
+  beginTurn(a, { sessionId: 'chat-force' });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'a\n');
+  const res = beginTurn(b, { sessionId: 'chat-force', forceNew: true });
+  assert.ok(res.autoClosed);
+  assert.equal(res.roots.length, 1);
+  assert.equal(res.roots[0].path, normalizeProjectDir(b));
+});
+
+test('a missing root is marked instead of aborting finish', () => {
+  const a = project();
+  const b = project();
+  beginTurn(a, { sessionId: 'chat-missing' });
+  beginTurn(b, { sessionId: 'chat-missing' });
+  fs.rmSync(b, { recursive: true, force: true });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'a\n');
+  const turn = finishTurn(a, { sessionId: 'chat-missing' });
+  assert.equal(turn.roots.length, 2);
+  assert.equal(turn.roots[1].missing, true);
+  assert.equal(turn.stats.files, 1);
+});
+
+test('turnPayload exposes roots and per-root files', () => {
+  const a = project();
+  const b = project();
+  beginTurn(a, { sessionId: 'chat-payload' });
+  beginTurn(b, { sessionId: 'chat-payload' });
+  fs.writeFileSync(path.join(a, 'a.txt'), 'a\n');
+  fs.writeFileSync(path.join(b, 'b.txt'), 'b\n');
+  const turn = finishTurn(a, { sessionId: 'chat-payload' });
+  const payload = turnPayload(a, turn);
+  assert.equal(payload.roots.length, 2);
+  assert.deepEqual(payload.roots.map((root) => root.index), [0, 1]);
+  assert.deepEqual(
+    payload.files.map((file) => `${file.root}:${file.path}`).sort(),
+    ['0:a.txt', '1:b.txt'],
+  );
+});
+
+test('turnPayload normalizes a turn written before multi-root support', () => {
+  const dir = project();
+  beginTurn(dir, { sessionId: 'chat-old' });
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+  const turn = finishTurn(dir, { sessionId: 'chat-old' });
+  delete turn.roots;
+  const payload = turnPayload(dir, turn);
+  assert.equal(payload.roots.length, 1);
+  assert.equal(payload.roots[0].path, normalizeProjectDir(dir));
+  assert.ok(payload.files.every((file) => file.root === 0));
+  assert.ok(payload.files.some((file) => file.path === 'a.txt'));
 });

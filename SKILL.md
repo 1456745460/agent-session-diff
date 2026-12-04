@@ -7,6 +7,8 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
 
 一轮对话 = 一个 sdiff 轮次。只展示**本回合**编码前 vs 改完后的差异，不是 git 工作区 diff，也不是整条聊天累计 diff。
 
+同一轮对话跨多个项目目录改文件时，仍是一轮：在另一个项目目录**改文件之前**再跑一次 `begin`（同一会话 id），该目录会自动并入当前轮次；收尾一次 `finish` 把全部项目一起对比，页面按项目分组列出改动文件。
+
 并行 agent 会共用同一个项目目录，**必须带上当前对话的稳定会话 id**，否则会误收尾别人的基线。ThinkRail / pi 用 `$PI_SESSION_ID`。同一对话的 `begin` 和 `finish` 必须用同一个 id，不要每轮编造，也不要让子 agent 自己再 begin。
 
 ## 强制流程
@@ -17,18 +19,21 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
    sdiff begin -l "<本回合任务一句话>" --session "$PI_SESSION_ID"
    ```
 
+   本回合还要改别的项目目录时：进入那个目录，在改它的文件之前再执行一次同样的 `begin`（同一个 `--session`）。它会自动并入当前轮次，并输出 `已并入本轮`。
+
 2. 正常编码、验证。**不要**中途 track 文件、不要手动指定路径、不要用 `git diff` 代替。
 
-3. **收尾**：
+3. **收尾**（在任一个本轮登记过的目录执行都行）：
 
    ```bash
    sdiff finish --session "$PI_SESSION_ID"
    ```
 
-   它输出轮次 id 和链接，例如：
+   它结束本轮所有项目、输出轮次 id 和链接，例如：
 
    ```
-   ✓ 本轮 3 个文件  +42 −7
+   ✓ 本轮 5 个文件  +42 −7
+     项目 2 个：session-diff-git、pi 提示词
      轮次 20261203-180444-7c65de
      查看 http://127.0.0.1:4399/?turn=20261203-180444-7c65de
    ```
@@ -40,9 +45,10 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
 ## 规则
 
 - 每轮重新 `begin`，禁止复用上一轮的轮次。
+- 同一轮里在已登记的**非主项目**目录重复 `begin` 是幂等的（基线不变）；回到**主项目**（本轮第一个 `begin` 的目录）再 `begin` 会收尾上一轮并开新轮。要强制结束当前轮、另起一轮，用 `--new`。
 - 页面已打开时 `finish` 只刷新当前页，不会新开标签。
 - 上一轮忘了 `finish`：下一次**本会话**的 `begin` 会自动收尾它，并在输出里提示。别的会话碰不到这份基线。
-- 本轮没 `begin` 就改了文件：如实说明「这一轮没有基线」，不要伪造。
+- 本轮没 `begin` 就改了文件：如实说明「这一轮没有基线」，不要伪造。没登记过的项目目录无法追溯基线。
 - 链接打不开：`sdiff open` 会重新拉起本地服务。
 - 需要看历史轮次：`sdiff list`，或页面顶部的轮次下拉；`sdiff open --turn <id>`。
 - 轮次下拉太长：页面顶部「清理历史」确认后删除所有项目今天以前的轮次（今天的保留）；也可 `sdiff clean --keep 20` 按数量保留。
@@ -51,8 +57,8 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
 ## 命令速查
 
 ```bash
-sdiff begin -l "说明" --session "$PI_SESSION_ID"   # 改文件前
-sdiff finish --session "$PI_SESSION_ID"            # 收尾，打印链接
+sdiff begin -l "说明" --session "$PI_SESSION_ID"   # 改文件前（每个项目目录各一次）
+sdiff finish --session "$PI_SESSION_ID"            # 收尾全部项目，打印链接
 sdiff open [--turn id]                             # 打开/切换页面
 sdiff list                                         # 历史轮次
 sdiff status [--session id]                        # 当前有没有进行中的轮次
