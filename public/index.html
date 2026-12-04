@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Session Diff — 本回合变更</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f6feb'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h7' stroke='white' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#diff">跳到差异内容</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>Session Diff</h1>
+      <span class="project-name" id="project-name"></span>
+    </div>
+
+    <div class="controls">
+      <label class="field" for="turn-select">
+        <span class="field-label">轮次</span>
+        <select id="turn-select"></select>
+      </label>
+
+      <div class="segmented" role="group" aria-label="差异视图">
+        <button type="button" id="view-split" aria-pressed="true">并排</button>
+        <button type="button" id="view-unified" aria-pressed="false">统一</button>
+      </div>
+
+      <button type="button" id="toggle-context" aria-pressed="false" class="ghost">隐藏未改动</button>
+      <button type="button" id="toggle-theme" class="ghost" aria-label="切换主题">主题</button>
+    </div>
+
+    <p class="stats" id="stats" aria-live="polite"></p>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar" aria-label="变更文件">
+      <div class="filter">
+        <label class="visually-hidden" for="file-filter">筛选文件</label>
+        <input type="search" id="file-filter" placeholder="筛选文件…" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="file-count" id="file-count"></p>
+      <ul class="file-list" id="file-list"></ul>
+    </aside>
+
+    <section class="diff-pane" id="diff" aria-label="差异内容" tabindex="-1">
+      <div class="empty-state" id="empty" hidden>
+        <p class="empty-title" id="empty-title">本轮没有文件变更</p>
+        <p class="empty-hint" id="empty-hint"></p>
+      </div>
+      <div id="diff-body"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" hidden>
+    <span id="toast-text">有新轮次</span>
+    <button type="button" id="toast-action" class="ghost">查看</button>
+  </div>
+
+  <p class="visually-hidden" id="live" aria-live="polite"></p>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
