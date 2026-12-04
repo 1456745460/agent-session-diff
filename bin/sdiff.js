@@ -11,8 +11,8 @@ import {
   finishTurn,
   getTurn,
   lastTurn,
+  listOpenStates,
   listProjects,
-  listTurns,
   readState,
 } from '../src/turns.js';
 import { paths, DEFAULT_PORT, normalizeProjectDir } from '../src/paths.js';
@@ -66,6 +66,17 @@ function fmtStats(stats = {}) {
 
 function projectPath(args) {
   return normalizeProjectDir(args.path && args.path !== true ? args.path : process.cwd());
+}
+
+function resolveSessionId(args, { required = true } = {}) {
+  const fromArgs = args.session && args.session !== true ? String(args.session).trim() : '';
+  const id = fromArgs
+    || String(process.env.SDIFF_SESSION || '').trim()
+    || String(process.env.PI_SESSION_ID || '').trim();
+  if (!id && required) {
+    throw new Error('缺少会话 id。请传 --session <当前对话会话id>，或设置 SDIFF_SESSION / PI_SESSION_ID。');
+  }
+  return id;
 }
 
 function baseUrl(port) {
@@ -196,39 +207,48 @@ function printHelp() {
   process.stdout.write(`sdiff — 看这一轮对话改了什么
 
 用法：
-  sdiff begin   [-l 说明] [--path 目录]     改文件之前：记录本轮起点
-  sdiff finish  [-l 说明] [--no-open]       改完之后：记录终点，打开网页
-  sdiff open    [--turn id]                 打开/聚焦本地审查页面
-  sdiff serve   [--port 4399]               只启动本地服务
-  sdiff list    [--json]                    列出所有项目的轮次
-  sdiff status                              当前轮次状态
-  sdiff clean   [--keep 20]                 每个项目只保留最近 N 轮
-  sdiff doctor                              环境自检
-  sdiff version                             版本号
+  sdiff begin   [-l 说明] [--session id] [--path 目录]   改文件之前：记录本轮起点
+  sdiff finish  [-l 说明] [--session id] [--no-open]     改完之后：记录终点，打开网页
+  sdiff open    [--turn id]                              打开/聚焦本地审查页面
+  sdiff serve   [--port 4399]                            只启动本地服务
+  sdiff list    [--json]                                 列出所有项目的轮次
+  sdiff status  [--session id]                           当前轮次状态
+  sdiff clean   [--keep 20]                              每个项目只保留最近 N 轮
+  sdiff doctor                                           环境自检
+  sdiff version                                          版本号
 
 环境变量：
   SDIFF_HOME   数据目录（默认 ~/.session-diff-git）
   SDIFF_PORT   端口（默认 4399）
   SDIFF_NO_OPEN=1  不自动打开浏览器
+  SDIFF_SESSION / PI_SESSION_ID  当前对话会话 id（--session 未传时使用）
 `);
 }
 
 async function cmdBegin(args) {
   const dir = projectPath(args);
-  const res = beginTurn(dir, { label: args.label && args.label !== true ? String(args.label) : '' });
+  const sessionId = resolveSessionId(args);
+  const res = beginTurn(dir, {
+    label: args.label && args.label !== true ? String(args.label) : '',
+    sessionId,
+  });
   const note = res.autoClosed
     ? `（上一轮 ${res.autoClosed.id} 未收尾，已自动结束：${fmtStats(res.autoClosed.stats)}）`
     : '';
-  process.stdout.write(`● 轮次已开始 ${res.id}  ${path.basename(dir)}${note}\n`);
+  process.stdout.write(`● 轮次已开始 ${res.id}  会话 ${sessionId}  ${path.basename(dir)}${note}\n`);
 }
 
 async function cmdFinish(args) {
   const dir = projectPath(args);
-  const turn = finishTurn(dir, { label: args.label && args.label !== true ? String(args.label) : '' });
+  const sessionId = resolveSessionId(args);
+  const turn = finishTurn(dir, {
+    label: args.label && args.label !== true ? String(args.label) : '',
+    sessionId,
+  });
   const port = Number(args.port || DEFAULT_PORT);
 
   process.stdout.write(`✓ 本轮 ${fmtStats(turn.stats)}  ${turn.reused ? '（已收尾过，直接复用）' : ''}\n`);
-  process.stdout.write(`  会话 ${turn.id}\n`);
+  process.stdout.write(`  轮次 ${turn.id}\n`);
 
   try {
     const server = await ensureServer(port);
@@ -301,11 +321,31 @@ function cmdList(args) {
 
 function cmdStatus(args) {
   const dir = projectPath(args);
-  const state = readState(dir);
+  const sessionId = resolveSessionId(args, { required: false });
   const last = lastTurn(dir);
-  if (state) {
-    process.stdout.write(`进行中：${state.id}  开始于 ${fmtTime(state.startedAt)}\n`);
-  } else if (last) {
+  if (sessionId) {
+    const state = readState(dir, sessionId);
+    if (state) {
+      process.stdout.write(`进行中：${state.id}  会话 ${sessionId}  开始于 ${fmtTime(state.startedAt)}\n`);
+      return;
+    }
+    if (last && last.sessionId === sessionId) {
+      process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}\n`);
+      process.stdout.write(`没有进行中的轮次。\n`);
+      return;
+    }
+    process.stdout.write(`会话 ${sessionId} 没有进行中的轮次。\n`);
+    return;
+  }
+  const open = listOpenStates(dir);
+  if (open.length) {
+    for (const state of open) {
+      const sid = state.sessionId ? `  会话 ${state.sessionId}` : '  会话 (无)';
+      process.stdout.write(`进行中：${state.id}${sid}  开始于 ${fmtTime(state.startedAt)}\n`);
+    }
+    return;
+  }
+  if (last) {
     process.stdout.write(`最近一轮：${last.id}  ${fmtStats(last.stats)}\n`);
     process.stdout.write(`没有进行中的轮次。\n`);
   } else {

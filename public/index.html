@@ -3,50 +3,140 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="dark">
   <title>Session Diff — 本回合变更</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231f6feb'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h7' stroke='white' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2328b894'/%3E%3Cpath d='M4 5h8M4 8h5M4 11h7' stroke='%2311111b' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#diff">跳到差异内容</a>
 
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <h1>Session Diff</h1>
-      <span class="project-name" id="project-name"></span>
-    </div>
-
-    <div class="controls">
-      <label class="field" for="turn-select">
-        <span class="field-label">轮次</span>
-        <select id="turn-select"></select>
-      </label>
-
-      <div class="segmented" role="group" aria-label="差异视图">
-        <button type="button" id="view-split" aria-pressed="true">并排</button>
-        <button type="button" id="view-unified" aria-pressed="false">统一</button>
+    <div class="topbar-row topbar-row-main">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◈</span>
+        <div class="brand-text">
+          <h1>Session Diff</h1>
+          <span class="project-name" id="project-name"></span>
+        </div>
       </div>
 
-      <button type="button" id="toggle-context" aria-pressed="false" class="ghost">隐藏未改动</button>
-      <button type="button" id="toggle-theme" class="ghost" aria-label="切换主题">主题</button>
+      <div class="session-picker">
+        <label class="field" for="turn-select">
+          <span class="field-label">轮次</span>
+          <span class="turn-picker" id="turn-picker">
+            <span class="turn-picker-face" aria-hidden="true">
+              <span class="turn-picker-text" id="turn-face-text"></span>
+              <svg class="turn-picker-arrow" viewBox="0 0 10 6" focusable="false" aria-hidden="true">
+                <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <select id="turn-select" class="brand-select turn-select"></select>
+          </span>
+        </label>
+      </div>
     </div>
 
-    <p class="stats" id="stats" aria-live="polite"></p>
+    <div class="topbar-row topbar-row-tools">
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="查看模式">
+          <button type="button" id="view-split" class="seg-btn" aria-pressed="true">并排</button>
+          <button type="button" id="view-unified" class="seg-btn" aria-pressed="false">统一</button>
+        </div>
+
+        <label class="check" title="左右同步滚动">
+          <input id="sync-scroll" type="checkbox" checked>
+          <span>同步滚动</span>
+        </label>
+        <label class="check" title="收起未更改片段">
+          <input id="collapse-unchanged" type="checkbox">
+          <span>收起未更改</span>
+        </label>
+        <label class="check">
+          <input id="show-lineno" type="checkbox" checked>
+          <span>行号</span>
+        </label>
+        <label class="check">
+          <input id="show-path" type="checkbox" checked>
+          <span>文件路径</span>
+        </label>
+
+        <label class="field" for="font-family">
+          <span class="field-label">字体</span>
+          <select id="font-family" class="brand-select">
+            <option value=".AppleSystemUIFont">.AppleSystemUIFont</option>
+            <option value="system-ui">system-ui</option>
+            <option value="-apple-system">-apple-system</option>
+            <option value="SF Mono">SF Mono</option>
+            <option value="Menlo">Menlo</option>
+            <option value="Monaco">Monaco</option>
+            <option value="JetBrains Mono">JetBrains Mono</option>
+            <option value="Fira Code">Fira Code</option>
+            <option value="Source Code Pro">Source Code Pro</option>
+            <option value="Cascadia Code">Cascadia Code</option>
+            <option value="Courier New">Courier New</option>
+            <option value="PingFang SC">PingFang SC</option>
+            <option value="Hiragino Sans GB">Hiragino Sans GB</option>
+            <option value="Microsoft YaHei">Microsoft YaHei</option>
+            <option value="monospace">monospace</option>
+          </select>
+        </label>
+
+        <label class="field" for="font-size">
+          <span class="field-label">字号</span>
+          <select id="font-size" class="brand-select brand-select-sm">
+            <option value="10">10</option>
+            <option value="11">11</option>
+            <option value="12">12</option>
+            <option value="13">13</option>
+            <option value="14" selected>14</option>
+            <option value="15">15</option>
+            <option value="16">16</option>
+            <option value="17">17</option>
+            <option value="18">18</option>
+            <option value="19">19</option>
+            <option value="20">20</option>
+          </select>
+        </label>
+
+        <div class="nav-btns">
+          <button type="button" id="prev-hunk" class="btn" title="上一个差异块（[ 或 Shift+F7）">↑ 上一个差异</button>
+          <button type="button" id="next-hunk" class="btn" title="下一个差异块（] 或 F7）">↓ 下一个差异</button>
+          <button type="button" id="clean-turns" class="btn btn-danger" title="删除所有项目今天以前的轮次记录，今天的轮次保留">清理历史</button>
+        </div>
+      </div>
+    </div>
   </header>
 
-  <main class="layout">
-    <aside class="sidebar" aria-label="变更文件">
-      <div class="filter">
-        <label class="visually-hidden" for="file-filter">筛选文件</label>
-        <input type="search" id="file-filter" placeholder="筛选文件…" autocomplete="off" spellcheck="false">
+  <main class="layout" id="layout">
+    <aside class="sidebar" id="sidebar" aria-label="变更文件">
+      <div class="session-summary-card">
+        <div class="session-summary-label">改动概括</div>
+        <div id="session-summary" class="session-summary-text"></div>
       </div>
-      <p class="file-count" id="file-count"></p>
+      <div class="sidebar-header">
+        <div class="sidebar-title">改动的文件</div>
+        <div id="file-count" class="file-stats"></div>
+      </div>
+      <div class="search-wrap">
+        <label class="visually-hidden" for="file-filter">筛选文件</label>
+        <input type="search" id="file-filter" placeholder="过滤文件…" autocomplete="off" spellcheck="false">
+      </div>
       <ul class="file-list" id="file-list"></ul>
     </aside>
+    <div class="sidebar-resizer" id="sidebar-resizer" title="拖拽调整文件列表宽度" role="separator" aria-orientation="vertical"></div>
 
     <section class="diff-pane" id="diff" aria-label="差异内容" tabindex="-1">
+      <div id="file-header" class="file-header" hidden>
+        <div class="file-header-left">
+          <span id="file-status" class="status-badge"></span>
+          <button type="button" id="file-path" class="file-path" hidden>
+            <span class="file-path-text"></span>
+            <span class="file-path-copy" aria-hidden="true">复制</span>
+          </button>
+        </div>
+        <div id="file-stats" class="diff-stats"></div>
+      </div>
       <div class="empty-state" id="empty" hidden>
         <p class="empty-title" id="empty-title">本轮没有文件变更</p>
         <p class="empty-hint" id="empty-hint"></p>
@@ -55,9 +145,20 @@
     </section>
   </main>
 
+  <dialog id="clean-dialog" class="confirm-dialog" aria-labelledby="clean-dialog-title" aria-describedby="clean-dialog-desc">
+    <h1 id="clean-dialog-title">清理今天以前的轮次？</h1>
+    <p id="clean-dialog-desc">
+      将永久删除所有项目今天以前的 <strong id="clean-dialog-count">0</strong> 轮变更记录，今天的轮次保留。删除后无法恢复。
+    </p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn" autofocus>取消</button>
+      <button value="confirm" class="btn btn-danger">删除历史轮次</button>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" hidden>
     <span id="toast-text">有新轮次</span>
-    <button type="button" id="toast-action" class="ghost">查看</button>
+    <button type="button" id="toast-action" class="btn">查看</button>
   </div>
 
   <p class="visually-hidden" id="live" aria-live="polite"></p>

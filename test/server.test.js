@@ -48,3 +48,41 @@ test('answers 404 for a genuinely missing asset file', async () => {
     server.close();
   }
 });
+
+test('clean-turns API removes turns before today and keeps today\'s', async () => {
+  const { beginTurn, finishTurn, listTurns } = await import('../src/turns.js');
+  const { paths, normalizeProjectDir, projectHash } = await import('../src/paths.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-clean-api-'));
+  fs.writeFileSync(path.join(dir, 'index.js'), 'console.log(1);\n');
+
+  beginTurn(dir, { label: 'old', sessionId: 'chat-clean' });
+  fs.writeFileSync(path.join(dir, 'old.txt'), 'old\n');
+  const oldTurn = finishTurn(dir, { sessionId: 'chat-clean' });
+  beginTurn(dir, { label: 'today', sessionId: 'chat-clean' });
+  fs.writeFileSync(path.join(dir, 'today.txt'), 'today\n');
+  const todayTurn = finishTurn(dir, { sessionId: 'chat-clean' });
+
+  const oldFile = path.join(paths.turns, projectHash(normalizeProjectDir(dir)), `${oldTurn.id}.json`);
+  const oldJson = JSON.parse(fs.readFileSync(oldFile, 'utf8'));
+  oldJson.startedAt = '2020-01-01T10:00:00.000Z';
+  fs.writeFileSync(oldFile, JSON.stringify(oldJson));
+
+  const { server, port } = await startWebServer({ port: 0, recordRuntime: false });
+  const base = `http://127.0.0.1:${port}`;
+  const post = (body) => fetch(`${base}/api/clean-turns`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    assert.equal((await (await post({ dryRun: true })).json()).removed, 1, 'dry run counts without deleting');
+    assert.equal(listTurns(dir).length, 2);
+
+    assert.equal((await (await post({})).json()).removed, 1);
+    assert.deepEqual(listTurns(dir).map((turn) => turn.id), [todayTurn.id]);
+    assert.equal((await (await post({ dryRun: true })).json()).removed, 0);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});

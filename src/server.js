@@ -4,8 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { paths, DEFAULT_PORT } from './paths.js';
-import { ensureStore, readBlob, listTree } from './store.js';
-import { getTurn, lastTurn, listProjects, listTurns, turnPayload } from './turns.js';
+import { ensureStore, gc, readBlob, listTree } from './store.js';
+import {
+  cleanTurnsBeforeToday,
+  getTurn,
+  lastTurn,
+  listProjects,
+  listTurns,
+  listTurnsBeforeToday,
+  turnPayload,
+} from './turns.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -240,6 +248,24 @@ async function handleApi(req, res, url, state) {
 
   if (route === '/api/projects') {
     sendJson(res, 200, { projects: listProjects() });
+    return true;
+  }
+
+  if (route === '/api/clean-turns' && req.method === 'POST') {
+    const raw = await readBody(req);
+    let payload = {};
+    try { payload = JSON.parse(raw || '{}'); } catch {}
+    if (payload.dryRun === true) {
+      sendJson(res, 200, { dryRun: true, removed: listTurnsBeforeToday().length });
+      return true;
+    }
+    const removed = cleanTurnsBeforeToday();
+    if (removed) {
+      gc();
+      const message = `data: ${JSON.stringify({ type: 'turns-cleaned', removed, at: Date.now() })}\n\n`;
+      for (const client of state.clients) client.write(message);
+    }
+    sendJson(res, 200, { dryRun: false, removed });
     return true;
   }
 

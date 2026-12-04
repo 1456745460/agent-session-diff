@@ -51,4 +51,9 @@ export function randomSuffix() {
 export function turnId() {
   return `${nowStamp()}-${randomSuffix()}`;
 }
+
+/** Filesystem-safe key for a conversation session id. */
+export function sessionKey(sessionId) {
+  return crypto.createHash('sha1').update(String(sessionId)).digest('hex').slice(0, 12);
+}
 // smoke

@@ -7,12 +7,14 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
 
 一轮对话 = 一个 sdiff 轮次。只展示**本回合**编码前 vs 改完后的差异，不是 git 工作区 diff，也不是整条聊天累计 diff。
 
+并行 agent 会共用同一个项目目录，**必须带上当前对话的稳定会话 id**，否则会误收尾别人的基线。ThinkRail / pi 用 `$PI_SESSION_ID`。同一对话的 `begin` 和 `finish` 必须用同一个 id，不要每轮编造，也不要让子 agent 自己再 begin。
+
 ## 强制流程
 
 1. **改文件之前**（哪怕只改一个文件）：
 
    ```bash
-   sdiff begin -l "<本回合任务一句话>"
+   sdiff begin -l "<本回合任务一句话>" --session "$PI_SESSION_ID"
    ```
 
 2. 正常编码、验证。**不要**中途 track 文件、不要手动指定路径、不要用 `git diff` 代替。
@@ -20,47 +22,50 @@ description: 用 sdiff 记录「这一轮对话」改了哪些文件，并在本
 3. **收尾**：
 
    ```bash
-   sdiff finish
+   sdiff finish --session "$PI_SESSION_ID"
    ```
 
-   它输出会话 id 和链接，例如：
+   它输出轮次 id 和链接，例如：
 
    ```
    ✓ 本轮 3 个文件  +42 −7
-     会话 20261203-180444-7c65de
+     轮次 20261203-180444-7c65de
      查看 http://127.0.0.1:4399/?turn=20261203-180444-7c65de
    ```
 
 4. 最终回复给出该链接（见下方模板）。
 
+没有 `$PI_SESSION_ID` 时，传 `--session "<当前对话会话id>"`，或设置 `SDIFF_SESSION`。都没有则命令拒绝执行。
+
 ## 规则
 
 - 每轮重新 `begin`，禁止复用上一轮的轮次。
 - 页面已打开时 `finish` 只刷新当前页，不会新开标签。
-- 上一轮忘了 `finish`：下一次 `begin` 会自动收尾它，并在输出里提示。
+- 上一轮忘了 `finish`：下一次**本会话**的 `begin` 会自动收尾它，并在输出里提示。别的会话碰不到这份基线。
 - 本轮没 `begin` 就改了文件：如实说明「这一轮没有基线」，不要伪造。
 - 链接打不开：`sdiff open` 会重新拉起本地服务。
 - 需要看历史轮次：`sdiff list`，或页面顶部的轮次下拉；`sdiff open --turn <id>`。
+- 轮次下拉太长：页面顶部「清理历史」确认后删除所有项目今天以前的轮次（今天的保留）；也可 `sdiff clean --keep 20` 按数量保留。
 - 数据占空间：`sdiff clean --keep 20`。
 
 ## 命令速查
 
 ```bash
-sdiff begin -l "说明"     # 改文件前
-sdiff finish              # 收尾，打印链接
-sdiff open [--turn id]    # 打开/切换页面
-sdiff list                # 历史轮次
-sdiff status              # 当前有没有进行中的轮次
-sdiff doctor              # 环境自检
+sdiff begin -l "说明" --session "$PI_SESSION_ID"   # 改文件前
+sdiff finish --session "$PI_SESSION_ID"            # 收尾，打印链接
+sdiff open [--turn id]                             # 打开/切换页面
+sdiff list                                         # 历史轮次
+sdiff status [--session id]                        # 当前有没有进行中的轮次
+sdiff doctor                                       # 环境自检
 ```
 
-环境变量：`SDIFF_HOME`（数据目录）、`SDIFF_PORT`（默认 4399）、`SDIFF_NO_OPEN=1`（不自动开浏览器）。
+环境变量：`SDIFF_HOME`（数据目录）、`SDIFF_PORT`（默认 4399）、`SDIFF_NO_OPEN=1`（不自动开浏览器）、`SDIFF_SESSION` / `PI_SESSION_ID`（会话 id，`--session` 未传时使用）。
 
 ## 输出模板
 
 ```markdown
 本回合代码变更：
-- 会话：`<id>`
+- 轮次：`<id>`
 - 查看：[打开本回合变更](<url>)
 
 说明：这是本回合编码前 vs 改完后的差异，不是 git diff，也不是整条聊天累计 diff。
