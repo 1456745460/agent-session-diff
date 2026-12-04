@@ -267,6 +267,15 @@ async function cmdFinish(args) {
     const names = turn.roots.map((root) => (root.missing ? `${root.name}（已不可用）` : root.name));
     process.stdout.write(`  项目 ${turn.roots.length} 个：${names.join('、')}\n`);
   }
+  const skipped = turn.skipped || [];
+  if (skipped.length) {
+    const listed = skipped
+      .slice(0, 3)
+      .map((file) => `${file.path}（${(file.size / 1024 / 1024).toFixed(1)}MB）`)
+      .join('、');
+    const more = skipped.length > 3 ? ` 等 ${skipped.length} 个` : '';
+    process.stdout.write(`  跳过 ${skipped.length} 个超过 2MB 的文件：${listed}${more}\n`);
+  }
   process.stdout.write(`  轮次 ${turn.id}\n`);
 
   try {

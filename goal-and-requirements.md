@@ -35,6 +35,7 @@ agent 干完活，工作区里堆着十几轮改动，`git diff` 只能看到「
 - 收尾自动起本地服务（单实例，仅 127.0.0.1），页面已打开时自动切到新轮次；没有页面时才开浏览器。
 - 多项目共享一个对象库（跨项目去重），每个项目独立轮次与历史。
 - 非 git 目录也能用：影子库只需要一个工作区路径。
+- 快照排除：始终叠加内置默认规则（`.svn/`、依赖目录、构建产物、图片/二进制/归档、单个文件 >2MB），SVN 工作副本或没有 `.gitignore` 的目录也不会把 pristine 副本和大二进制写进对象库。项目 `.gitignore` 的 `!path` 可以把文件重新包含；项目根可选 `.sdiffignore`（gitignore 语法）追加规则，不写、不改项目任何文件。被跳过的文件记进轮次 JSON 并在 `finish` 提示。
 - `sdiff clean` 清理旧轮次，`sdiff doctor` 自检。
 
 ## Non-Goals
@@ -50,6 +51,7 @@ agent 干完活，工作区里堆着十几轮改动，`git diff` 只能看到「
 - Node.js ≥ 22，运行时零依赖；git ≥ 2.30。
 - 存储：一个裸对象库 `~/.session-diff-git/objects.git` + 每项目一个持久 index + `refs/turns/<project>/<n>`。进行中状态在 `state/<project>/<sessionKey>.json`（会话 id 的 sha1 前 12 位），状态里记本轮 `roots`（每个根的路径与 before 快照）；`begin` / `finish` 扫描全部 `state/*/<sessionKey>.json` 找本会话的开放轮次，所以换目录也能并入、收尾。升级前遗留的 `state/<project>.json` 由下一次 begin 收尾，或被首次带会话的 finish 认领。
 - 轮次 JSON 带 `roots: [{path, name, beforeTree, afterTree, ...}]` 与带 `root` 索引的 `files`；同时保留主根的旧字段（`beforeTree`/`afterTree`/`stats`），旧轮次没有 `roots` 时由读取层归一化成单根，页面无感。单根 patch 仍是 `<id>.patch.gz`，多根每个根一份 `<id>.<n>.patch.gz`；`/api/file` 的 `root` 参数决定读哪个根的树。
+- 快照排除：每次 snapshot 把「内置默认规则（`defaults/exclude`）→ 用户全局 ignore → 项目 `.sdiffignore`」合并到 `~/.session-diff-git/excludes/<project>.ignore`，以 `git -c core.excludesFile=… add` 传入，不改对象库配置也不碰项目文件。优先级由文件内顺序决定（后置优先），项目 `.gitignore` 仍高于 `core.excludesFile`，所以 `!path` 能重新包含。已跟踪但被规则忽略的文件用 `git check-ignore --no-index` 找出并从 index 移除——否则 `git add -A` 会一直更新它、规则等于失效；不能用 `ls-files -ci --exclude-from`，它不认识项目 `.gitignore` 的否定规则。单个文件 >2MB（`MAX_SNAPSHOT_BYTES`）在 add 前用 `:(exclude,literal)` pathspec 排除，避免先 hash 进对象库，add 后再 `update-index --force-remove` 清旧索引项；被跳过的路径记在轮次 `skipped`。
 - 服务在 `/api/health` 里报告自己的代码根；`sdiff finish/open` 发现端口上的服务来自另一个（已移动或删除的）目录，就先停掉它再从当前代码启动——否则它会从消失的 `public/` 读静态资源，页面只剩 `not found`。静态目录缺失时返回明确报错，而不是裸 404。
 - 前端 vanilla JS + 逐行语法高亮，无构建步骤、无 CDN。页面固定深色（`color-scheme: dark`）；轮次 / 字体 / 字号用原生 `<select>`，能 `appearance: base-select` 的浏览器再套一层深色菜单；轮次用一层会省略的 face 盖住原生 select，长文案不再被切一半。
 - 整份文件视图按需取 `/api/file` 的 old/new 全文，用 patch 行号把全文拼成覆盖整份文件的合成 hunk；行号对不上（载荷截断、编码漂移）就回退差异块视图。渲染上限 12,000 行，超出提示。

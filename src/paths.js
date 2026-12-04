@@ -11,6 +11,7 @@ export const paths = {
   indexes: path.join(HOME, 'indexes'),
   turns: path.join(HOME, 'turns'),
   state: path.join(HOME, 'state'),
+  excludes: path.join(HOME, 'excludes'),
   runtime: path.join(HOME, 'runtime.json'),
   log: path.join(HOME, 'server.log'),
 };

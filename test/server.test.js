@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 // Isolate the object store before paths.js is first imported.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-server-test-'));
 process.env.SDIFF_HOME = HOME;
+process.env.GIT_CONFIG_GLOBAL = path.join(HOME, 'gitconfig');
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.XDG_CONFIG_HOME = HOME;
 const { startWebServer } = await import('../src/server.js');
 
 const CODE_ROOT = fileURLToPath(new URL('..', import.meta.url));

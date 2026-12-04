@@ -254,6 +254,7 @@ function persistFinishedTurn(projectDir, state, file, { label = '', auto = false
   const afterRoots = [];
   const files = [];
   const summary = { files: 0, insertions: 0, deletions: 0 };
+  const skipped = [];
   let truncated = false;
 
   roots.forEach((root, index) => {
@@ -268,11 +269,13 @@ function persistFinishedTurn(projectDir, state, file, { label = '', auto = false
       });
       return;
     }
-    const { tree, commit } = snapshot(root.path, {
+    const snap = snapshot(root.path, {
       ref: `${refBase(projectDir, state.id)}/end-${index}`,
       message: `sdiff end ${state.id} ${root.name || index}`,
       parent: root.beforeCommit || null,
     });
+    const { tree, commit } = snap;
+    for (const file of snap.skipped) skipped.push({ ...file, root: index });
     const patch = diffTrees(root.beforeTree, tree, { context });
     const parsed = parsePatch(patch);
     writeTurnPatch(projectDir, state.id, patch, { rootIndex: index, totalRoots: roots.length });
@@ -329,6 +332,7 @@ function persistFinishedTurn(projectDir, state, file, { label = '', auto = false
     afterCommit: primary.afterCommit,
     stats: summary,
     files,
+    skipped,
     truncated,
     auto,
   };

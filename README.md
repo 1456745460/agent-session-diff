@@ -103,6 +103,21 @@ sdiff version                      # 版本号
 同一对话 begin 与 finish 必须同一 id。说明：这是本回合编码前 vs 改完后的变更，不是 git HEAD/工作区 diff，也不是整条聊天累计 diff。
 ```
 
+## 哪些文件不进快照
+
+sdiff 自带一份默认排除规则（`defaults/exclude`），**始终叠加**在项目规则之上——SVN 工作副本、没有 `.gitignore` 的目录也不会把 `.svn/pristine`、`node_modules`、构建产物或大二进制塞进对象库。
+
+- **目录**：`.svn/` `.hg/` `.idea/` `.vscode/` `node_modules/` `target/` `build/` `dist/` `out/` `obj/` `coverage/` `__pycache__/` `.venv/` `Pods/` ……
+- **文件**：编译产物（`*.class` `*.jar` `*.o` `*.dll` …）、归档（`*.zip` `*.tar.gz` …）、图片（`*.png` `*.jpg` `*.psd` …，**`*.svg` 保留**，它是文本）、音视频、字体、PDF、数据库/模型
+- 单个文件超过 **2MB** 一律跳过，`finish` 会打印被跳过的文件
+
+默认规则**优先级最低**：项目 `.gitignore` 的 `!path` 能把它重新包含回快照；项目根放一个 `.sdiffignore`（gitignore 语法）可以追加自己的规则。两者都不由 sdiff 创建，也不改项目任何文件。
+
+```bash
+# 想继续看某张图的改动，在项目 .gitignore 或 .sdiffignore 里写：
+!docs/logo.png
+```
+
 ## 页面
 
 CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
@@ -124,6 +139,7 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 ├── objects.git/                    # 所有项目共享的裸对象库
 │   └── refs/turns/<project>/<id>/  # begin 和 end 两个 commit（GC 锚点）
 ├── indexes/<project>.index         # 每项目一个持久 index（stat cache）
+├── excludes/<project>.ignore       # 合并后的排除规则（默认 → 全局 → .sdiffignore）
 ├── state/<project>/<session>.json  # 该会话进行中的轮次（含本轮所有项目根）
 ├── turns/<project>/<id>.json       # 轮次元数据（roots + 各根的文件列表）
 ├── turns/<project>/<id>.patch.gz   # 单项目轮次的 patch
@@ -134,7 +150,7 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 一次快照：
 
 1. `GIT_DIR` 指向共享裸库，`GIT_WORK_TREE` 指向项目，`GIT_INDEX_FILE` 指向该项目的持久 index
-2. `git add -A`（遵循 `.gitignore`，含未跟踪文件）
+2. 把「默认规则 → 用户全局 ignore → 项目 `.sdiffignore`」合并成 `excludes/<project>.ignore`，`git add -A` 用 `-c core.excludesFile=` 挂上它（项目 `.gitignore` 仍然优先），超过 2MB 的路径直接在 pathspec 层排除
 3. `git write-tree` 得到 tree
 4. `git commit-tree` + `update-ref refs/turns/...` 给 tree 一个 GC 锚点
 
@@ -144,7 +160,9 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 
 - **跨项目轮次需要每个目录在改动前先 `begin`**。没登记过的目录无法追溯基线，页面也不会凭空出现它。
 - 一个轮次归属第一个 `begin` 的项目（轮次下拉、`sdiff list`、`sdiff clean` 都按它归档），其它项目只是本轮的一个根。
+- **默认排除始终生效**：`.svn/`、依赖目录、构建产物、图片/二进制、超过 2MB 的文件都不进快照，即使项目有自己的 `.gitignore`。要恢复某个文件，在项目 `.gitignore` 或 `.sdiffignore` 里写 `!path`。代价是已有项目里的图片改动默认也看不到。
 - 被 `.gitignore` 忽略的文件不进快照。改了 `target/`、`dist/` 这类产物不会出现在 diff 里。
+- 2MB 阈值暂不可配置（写死在 `src/ignore.js` 的 `MAX_SNAPSHOT_BYTES`）；`.sdiffignore` 只读项目根一个。
 - **嵌套的 git 仓库只记 gitlink**，不记内部文件内容。
 - **首次快照会写全量对象**：65MB 项目约 2.6s；之后每轮 0.05s 左右。
 - 轮次数据会累积：页面顶部「清理历史」只保留今天的轮次；`sdiff clean --keep N` 按数量保留最近 N 轮。

@@ -6,6 +6,9 @@ import test from 'node:test';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-turns-'));
 process.env.SDIFF_HOME = HOME;
+process.env.GIT_CONFIG_GLOBAL = path.join(HOME, 'gitconfig');
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.XDG_CONFIG_HOME = HOME;
 
 const { beginTurn, finishTurn, getTurn, listTurns, listOpenStates, cleanTurns, cleanTurnsBeforeToday, listTurnsBeforeToday, readState, turnPayload } = await import('../src/turns.js');
 const { normalizeProjectDir, projectHash } = await import('../src/paths.js');
