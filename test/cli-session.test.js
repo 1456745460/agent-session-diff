@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -8,6 +9,27 @@ import test from 'node:test';
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-cli-'));
 const BIN = fileURLToPath(new URL('../bin/sdiff.js', import.meta.url));
+
+/**
+ * `finish` starts a page service. Keep it off 4399 so a test run never
+ * replaces the service the user is looking at (which would leave it running
+ * from a deleted temp cwd — the exact failure this suite must not cause).
+ */
+const PORT = await new Promise((resolve, reject) => {
+  const probe = net.createServer();
+  probe.once('error', reject);
+  probe.listen(0, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+
+test.after(() => {
+  try {
+    const runtime = JSON.parse(fs.readFileSync(path.join(HOME, 'runtime.json'), 'utf8'));
+    if (runtime.pid) process.kill(runtime.pid, 'SIGTERM');
+  } catch {}
+});
 
 function project() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-cli-proj-'));
@@ -25,6 +47,7 @@ function run(args, { cwd, env = {} } = {}) {
     env: {
       ...clean,
       SDIFF_HOME: HOME,
+      SDIFF_PORT: String(PORT),
       SDIFF_NO_OPEN: '1',
       ...env,
     },

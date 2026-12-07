@@ -22,6 +22,7 @@ test('serves the review page and reports its own code root', async () => {
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.equal(health.ok, true);
     assert.equal(health.assets, true);
+    assert.equal(health.cwdOk, true);
     assert.equal(
       fs.realpathSync.native(health.root),
       fs.realpathSync.native(CODE_ROOT),

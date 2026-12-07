@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { paths, DEFAULT_PORT } from './paths.js';
@@ -57,6 +58,29 @@ function sendJson(res, status, value) {
 function sendText(res, status, text, type = 'text/plain; charset=utf-8') {
   res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
   res.end(text);
+}
+
+/** null when the directory this process was started in is gone or unreadable. */
+function currentCwd() {
+  try {
+    const cwd = process.cwd();
+    if (process.platform === 'win32') {
+      fs.statSync(cwd);
+      return cwd;
+    }
+    // After the directory is unlinked, process.cwd() can still report the old
+    // path (macOS). /bin/pwd runs the same getcwd(3) git's children need.
+    try {
+      execFileSync('/bin/pwd', [], { stdio: 'ignore' });
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'EACCES') return null;
+      // No runnable /bin/pwd on this host is not evidence the cwd is gone.
+      fs.statSync(cwd);
+    }
+    return cwd;
+  } catch {
+    return null;
+  }
 }
 
 function readBody(req) {
@@ -156,12 +180,17 @@ async function handleApi(req, res, url, state) {
   const route = url.pathname;
 
   if (route === '/api/health') {
+    const cwd = currentCwd();
     sendJson(res, 200, {
       ok: true,
       port: state.port,
       pid: process.pid,
       clients: state.clients.size,
       version: 1,
+      // A cwd that was deleted still accepts requests but breaks every git
+      // child, so the CLI replaces this service when cwdOk is false.
+      cwd,
+      cwdOk: cwd !== null,
       // Let the CLI verify this service runs the same code it just invoked.
       root: ROOT,
       assets: fs.existsSync(INDEX_FILE),

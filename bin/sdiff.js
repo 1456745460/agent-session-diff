@@ -118,6 +118,9 @@ function startServer(port) {
   const log = fs.openSync(paths.log, 'a');
   const child = spawn(process.execPath, [ENTRY, 'serve', '--port', String(port)], {
     detached: true,
+    // Never inherit the caller's cwd: it may be a worktree that gets deleted
+    // before this service stops, which breaks every git child it spawns.
+    cwd: paths.home,
     stdio: ['ignore', log, log],
     env: { ...process.env, SDIFF_PORT: String(port) },
   });
@@ -161,9 +164,14 @@ async function ensureServer(port) {
     tried.add(candidate);
     const body = await health(candidate);
     if (!body) continue;
-    if (isCurrentService(body, CODE_ROOT)) return { ...body, started: false };
+    // Reuse only a service from this code directory that can still read its own
+    // cwd; older servers omit cwdOk, and a deleted cwd breaks every git child.
+    if (isCurrentService(body, CODE_ROOT) && body.cwdOk === true) {
+      return { ...body, started: false };
+    }
     // A service whose code directory moved still answers /api/* from memory but
-    // serves every page from the vanished public/ — restart it from this code.
+    // serves every page from the vanished public/; one whose cwd vanished
+    // answers 500 on every git call. Restart both from this code.
     await retireService(body, candidate);
   }
   const pid = startServer(port);

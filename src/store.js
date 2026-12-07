@@ -11,6 +11,17 @@ function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+/**
+ * Object-store commands (diff / ls-tree / cat-file / numstat) never touch a
+ * work tree. Pin them to the data dir so their cwd does not depend on where
+ * the process was started — a server launched from a since-deleted directory
+ * must still be able to read history.
+ */
+function objectsCwd() {
+  ensureDir(paths.home);
+  return paths.home;
+}
+
 /** Create the shared bare object store and its bookkeeping directories. */
 export function ensureStore() {
   ensureDir(paths.home);
@@ -22,12 +33,12 @@ export function ensureStore() {
   const head = path.join(paths.objects, 'HEAD');
   if (!fs.existsSync(head)) {
     ensureDir(paths.objects);
-    git(['init', '--bare', '--quiet', paths.objects]);
+    git(['init', '--bare', '--quiet', paths.objects], { cwd: paths.home });
     // A bare repo refuses work-tree operations; we always pass --work-tree, so
     // flip the flag once. No hooks, no worktree of its own.
-    git(['--git-dir', paths.objects, 'config', 'core.bare', 'false']);
-    git(['--git-dir', paths.objects, 'config', 'gc.auto', '0']);
-    git(['--git-dir', paths.objects, 'config', 'core.logAllRefUpdates', 'false']);
+    git(['--git-dir', paths.objects, 'config', 'core.bare', 'false'], { cwd: paths.home });
+    git(['--git-dir', paths.objects, 'config', 'gc.auto', '0'], { cwd: paths.home });
+    git(['--git-dir', paths.objects, 'config', 'core.logAllRefUpdates', 'false'], { cwd: paths.home });
   }
   return paths.objects;
 }
@@ -117,6 +128,7 @@ function dropFromIndex(env, projectDir, relPaths) {
 export function revParse(ref, { allowMissing = false } = {}) {
   const out = git(['rev-parse', '--verify', '--quiet', ref], {
     env: { GIT_DIR: paths.objects },
+    cwd: objectsCwd(),
     allowFailure: allowMissing,
   });
   return out ? out.trim() : null;
@@ -151,7 +163,18 @@ export function snapshot(projectDir, { ref, message, parent = null } = {}) {
     runAdd(env, projectDir, excludesFile, excludePathspecs(drop));
     dropFromIndex(env, projectDir, drop);
 
-    const tree = git(['write-tree'], { env, cwd: projectDir }).trim();
+    let tree;
+    try {
+      tree = git(['write-tree'], { env, cwd: projectDir }).trim();
+    } catch (err) {
+      if (!/invalid object|error building trees/i.test(String(err.message))) throw err;
+      // `gc --prune=now` can remove blobs only the persistent index referenced.
+      // Their stat data still matches, so `git add -A` skips them and
+      // write-tree fails forever; drop the cache and hash the tree once more.
+      try { fs.unlinkSync(env.GIT_INDEX_FILE); } catch {}
+      runAdd(env, projectDir, excludesFile, excludePathspecs(skipped.map((file) => file.path)));
+      tree = git(['write-tree'], { env, cwd: projectDir }).trim();
+    }
 
     const args = ['commit-tree', tree];
     if (parent) args.push('-p', parent);
@@ -159,7 +182,7 @@ export function snapshot(projectDir, { ref, message, parent = null } = {}) {
     const commit = git(args, { env, cwd: projectDir }).trim();
 
     if (ref) {
-      git(['update-ref', ref, commit], { env });
+      git(['update-ref', ref, commit], { env, cwd: projectDir });
     }
     return { tree, commit, ref: ref || null, skipped };
   });
@@ -168,7 +191,7 @@ export function snapshot(projectDir, { ref, message, parent = null } = {}) {
 /** Load a tree into a path → entry map (path is the full repo-relative path). */
 export function listTree(treeish) {
   if (!treeish) return new Map();
-  const out = git(['ls-tree', '-r', '-l', '-z', treeish], { env: { GIT_DIR: paths.objects } });
+  const out = git(['ls-tree', '-r', '-l', '-z', treeish], { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
   const map = new Map();
   for (const entry of out.split('\0')) {
     if (!entry) continue;
@@ -184,6 +207,7 @@ export function listTree(treeish) {
 export function readBlob(treeish, filePath) {
   return git(['cat-file', 'blob', `${treeish}:${filePath}`], {
     env: { GIT_DIR: paths.objects },
+    cwd: objectsCwd(),
     buffer: true,
     allowFailure: true,
   });
@@ -201,12 +225,13 @@ export function diffTrees(before, after, { context = 3 } = {}) {
     before || EMPTY_TREE,
     after || EMPTY_TREE,
   ];
-  return git(args, { env: { GIT_DIR: paths.objects } });
+  return git(args, { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
 }
 
 export function diffStat(before, after) {
   const out = git(['--no-pager', 'diff', '--numstat', '-M', '--no-color', before || EMPTY_TREE, after || EMPTY_TREE], {
     env: { GIT_DIR: paths.objects },
+    cwd: objectsCwd(),
   });
   const files = [];
   for (const line of out.split('\n')) {
@@ -227,6 +252,7 @@ export function diffStat(before, after) {
 export function lastCommitFor(prefix) {
   const out = git(['for-each-ref', '--format=%(objectname) %(refname)', prefix], {
     env: { GIT_DIR: paths.objects },
+    cwd: objectsCwd(),
     allowFailure: true,
   });
   if (!out) return null;
@@ -236,16 +262,19 @@ export function lastCommitFor(prefix) {
 }
 
 export function deleteRefs(prefix) {
-  const out = git(['for-each-ref', '--format=%(refname)', prefix], { env: { GIT_DIR: paths.objects } });
+  const out = git(['for-each-ref', '--format=%(refname)', prefix], { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
   const refs = out.split('\n').filter(Boolean);
   for (const ref of refs) {
-    git(['update-ref', '-d', ref], { env: { GIT_DIR: paths.objects } });
+    git(['update-ref', '-d', ref], { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
   }
   return refs.length;
 }
 
 export function gc() {
-  git(['--git-dir', paths.objects, 'gc', '--prune=now', '--quiet'], { allowFailure: true });
+  git(['--git-dir', paths.objects, 'gc', '--prune=now', '--quiet'], {
+    cwd: objectsCwd(),
+    allowFailure: true,
+  });
 }
 
 export const EMPTY_TREE_SHA = EMPTY_TREE;

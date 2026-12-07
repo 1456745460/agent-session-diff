@@ -14,6 +14,7 @@ process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.XDG_CONFIG_HOME = HOME;
 
 const { snapshot, diffTrees, listTree, readBlob } = await import('../src/store.js');
+const { paths } = await import('../src/paths.js');
 
 function project(files) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-proj-'));
@@ -149,4 +150,42 @@ test('oversized files are skipped, reported and never written to the object stor
     .filter(Boolean)
     .map((line) => Number(line.split(' ')[2]));
   assert.equal(sizes.includes(big), false, 'the large blob must never be hashed');
+});
+
+test('object-store commands survive a deleted process cwd', () => {
+  const before = snapshot(project({ 'cwd.txt': 'one\n' }), { ref: 'refs/turns/test/cwd/begin', message: 'begin' });
+  const after = snapshot(project({ 'cwd.txt': 'two\n' }), { ref: 'refs/turns/test/cwd/end', message: 'end' });
+
+  const saved = process.cwd();
+  const doomed = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-doomed-cwd-'));
+  process.chdir(doomed);
+  try {
+    fs.rmdirSync(doomed);
+    // A server started from a since-deleted directory inherits that cwd; git
+    // must not need it just to read the object store.
+    const patch = diffTrees(before.tree, after.tree);
+    assert.match(patch, /\+two/);
+    assert.match(patch, /-one/);
+  } finally {
+    process.chdir(saved);
+  }
+});
+
+test('recovers the persistent index when gc pruned its objects', () => {
+  const dir = project({ 'heal.txt': 'one\n' });
+  snapshot(dir, { ref: 'refs/turns/test/heal/begin', message: 'begin' });
+
+  // `gc --prune=now` after cleaning turns removes blobs the persistent index
+  // still references. Stat data matches, so `git add -A` skips them and
+  // `write-tree` would fail forever without a rebuild.
+  const loose = path.join(paths.objects, 'objects');
+  for (const fanout of fs.readdirSync(loose)) {
+    if (!/^[0-9a-f]{2}$/.test(fanout)) continue;
+    const dir2 = path.join(loose, fanout);
+    for (const file of fs.readdirSync(dir2)) fs.rmSync(path.join(dir2, file), { force: true });
+  }
+
+  const healed = snapshot(dir, { ref: 'refs/turns/test/heal/end', message: 'end' });
+  assert.equal(listTree(healed.tree).size, 1);
+  assert.equal(readBlob(healed.tree, 'heal.txt').toString(), 'one\n');
 });
