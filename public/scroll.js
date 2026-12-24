@@ -5,9 +5,70 @@ let activePane = null;
 let programmatic = null;
 let programmaticTimer = 0;
 let suppressSync = 0;
+let frame = 0;
+let resizeObserver;
+
+function scheduleConnections() {
+  if (frame) return;
+  frame = requestAnimationFrame(drawConnections);
+}
+
+export function observePanes() {
+  resizeObserver?.disconnect();
+  const panes = paneScrollEls();
+  if (panes.length !== 2) return;
+  resizeObserver = new ResizeObserver(invalidatePaneMetrics);
+  for (const pane of panes) resizeObserver.observe(pane);
+}
+
+// Measure only on layout changes. Scrolling just translates the cached
+// boundaries by the independent scroll offsets of the two panes.
+function drawConnections() {
+  frame = 0;
+  const canvas = $('.change-gutter canvas');
+  if (!canvas) return;
+  const [left, right] = paneScrollEls();
+  const width = canvas.clientWidth;
+  const height = left.clientHeight;
+  if (!width || !height) return;
+  const scale = window.devicePixelRatio || 1;
+  const pixelsX = Math.round(width * scale);
+  const pixelsY = Math.round(height * scale);
+  if (canvas.width !== pixelsX || canvas.height !== pixelsY) {
+    canvas.width = pixelsX;
+    canvas.height = pixelsY;
+    canvas.style.height = height + 'px';
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const before = paneMetrics(left);
+  const after = paneMetrics(right);
+  const colors = { add: '#32e6b9', delete: '#f85149', modify: '#64a9ef' };
+  const middle = width / 2;
+  for (const { index, change } of before.changes) {
+    const y1 = before.tops[index] - left.scrollTop;
+    const y2 = after.tops[index] - right.scrollTop;
+    const bottom1 = y1 + before.heights[index];
+    const bottom2 = y2 + after.heights[index];
+    if (bottom1 < 0 && bottom2 < 0) continue;
+    if (y1 > height && y2 > height) break;
+    ctx.beginPath();
+    ctx.moveTo(0, y1);
+    ctx.bezierCurveTo(middle, y1, middle, y2, width, y2);
+    ctx.lineTo(width, bottom2);
+    ctx.bezierCurveTo(middle, bottom2, middle, bottom1, 0, bottom1);
+    ctx.closePath();
+    ctx.fillStyle = colors[change] + '50';
+    ctx.strokeStyle = colors[change] + '99';
+    ctx.fill();
+    ctx.stroke();
+  }
+}
 
 function invalidatePaneMetrics() {
   paneMetricsCache = null;
+  scheduleConnections();
 }
 
 function paneScrollEls() {
@@ -31,15 +92,15 @@ function paneMetrics(el) {
   const origin = el.getBoundingClientRect().top - el.scrollTop;
   const tops = [];
   const heights = [];
+  const changes = [];
   for (const child of el.children) {
     const rect = child.getBoundingClientRect();
-    // 「收起未更改」用 display:none 藏行，这些行不占高度、rect 全为 0；
-    // 两栏隐藏的是同一批行，跳过它们后两侧的行索引仍然一一对应。
-    if (rect.width === 0 && rect.height === 0) continue;
+    const change = child.dataset.change;
+    if (change) changes.push({ index: tops.length, change });
     tops.push(rect.top - origin);
     heights.push(rect.height);
   }
-  const metrics = { tops, heights };
+  const metrics = { tops, heights, changes };
   paneMetricsCache.metrics.set(el, metrics);
   return metrics;
 }
@@ -87,6 +148,7 @@ function onPaneScroll(event) {
   const pane = event.target;
   if (!(pane instanceof HTMLElement) || !pane.classList.contains('diff-scroll')) return;
   activePane = pane;
+  scheduleConnections();
   if (!state.syncScroll || state.view !== 'split') return;
   if (performance.now() < suppressSync) return;
   if (programmatic && programmatic.pane === pane) {
@@ -105,7 +167,7 @@ function scrollRoots() {
 }
 
 function hunkHeadPositions(root) {
-  const heads = root.querySelector('[data-chunk]') ? $$('.chunk-anchor', root) : $$('.hunk-head, .hunk-start', root);
+  const heads = $$('.hunk-head, .hunk-start, .chunk-anchor', root);
   if (!heads.length) return [];
   // Measure inside the scroll container: offsetTop would add the header height
   // whenever the rows' offset parent is the page rather than the container.

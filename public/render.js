@@ -2,71 +2,49 @@ import { state } from './state.js';
 import { esc, langOf, renderCode, withWordDiff } from './highlight.js';
 import { invalidatePaneMetrics } from './scroll.js';
 
-function pairLines(lines) {
-  const rows = [];
+// Keep each edit as one scroll anchor on both sides. An insertion or
+// deletion has a zero-height edge in the opposite pane.
+function splitBlocks(lines) {
+  const blocks = [];
   let i = 0;
   while (i < lines.length) {
-    const line = lines[i];
-    if (line.type === ' ') {
-      rows.push({ left: line, right: line, type: ' ' });
-      i += 1;
+    const start = i;
+    const context = lines[i].type === ' ';
+    while (i < lines.length && (lines[i].type === ' ') === context) i++;
+    const run = lines.slice(start, i);
+    if (context) {
+      blocks.push({ left: run, right: run });
       continue;
     }
-    const dels = [];
-    const adds = [];
-    while (i < lines.length && lines[i].type === '-') dels.push(lines[i++]);
-    while (i < lines.length && lines[i].type === '+') adds.push(lines[i++]);
-    if (!dels.length && !adds.length) {
-      rows.push({ left: lines[i], right: null, type: lines[i].type });
-      i += 1;
-      continue;
-    }
-    const count = Math.max(dels.length, adds.length);
-    for (let k = 0; k < count; k += 1) {
-      rows.push({ left: dels[k] || null, right: adds[k] || null, type: '±' });
-    }
+    const left = run.filter(line => line.type === '-');
+    const right = run.filter(line => line.type === '+');
+    const change = !left.length ? 'add' : !right.length ? 'delete' : 'modify';
+    blocks.push({ left, right, change, start: run.some(line => line.start) });
   }
-  return rows;
+  return blocks;
 }
 
-function sideHtml(cls, lineNo, code) {
-  return `<div class="s-side ${cls}"><span class="no">${lineNo}</span><span class="code">${code}</span></div>`;
-}
-
-function splitRowParts(row, lang) {
-  const isPair = row.left?.type === '-' && row.right?.type === '+';
-  const words = isPair ? withWordDiff(row.left.text, row.right.text) : null;
-  const leftClass = row.left ? (row.left.type === '+' ? 'add' : row.left.type === '-' ? 'del' : 'ctx') : 'empty';
-  const rightClass = row.right ? (row.right.type === '+' ? 'add' : row.right.type === '-' ? 'del' : 'ctx') : 'empty';
-  const leftCode = row.left
-    ? (words && words.changed
-      ? renderCode(row.left.text, lang, { kind: 'del', head: words.oldHead, mid: words.oldMid, tail: words.oldTail })
-      : renderCode(row.left.text, lang))
-    : '';
-  const rightCode = row.right
-    ? (words && words.changed
-      ? renderCode(row.right.text, lang, { kind: 'add', head: words.newHead, mid: words.newMid, tail: words.newTail })
-      : renderCode(row.right.text, lang))
-    : '';
-  return {
-    ctx: row.type === ' ' ? 'ctx' : '',
-    isPair,
-    left: sideHtml(leftClass, row.left?.oldLine ?? '', leftCode),
-    right: sideHtml(rightClass, row.right?.newLine ?? '', rightCode),
-  };
-}
-
-function renderRow(row, lang, side) {
+function renderRow(row, lang, side, virtual = false) {
   if (row.header) return '<div class="hunk-head">' + esc(row.header) + '</div>';
   if (side) {
-    const parts = splitRowParts(row, lang);
-    const start = row.left?.start || row.right?.start ? ' hunk-start' : '';
-    const cls = parts.ctx + (parts.isPair ? ' is-pair' : '') + start;
-    return '<div class="s-row ' + cls + '">' + parts[side] + '</div>';
+    const { line, other } = row;
+    const old = side === 'left';
+    const number = old ? line.oldLine : line.newLine;
+    const cls = line.type === ' ' ? 'ctx' : old ? 'del' : 'add';
+    let wordPart;
+    if (other) {
+      const words = old ? withWordDiff(line.text, other.text) : withWordDiff(other.text, line.text);
+      if (words.changed) {
+        const key = old ? 'old' : 'new';
+        wordPart = { kind: cls, head: words[key + 'Head'], mid: words[key + 'Mid'], tail: words[key + 'Tail'] };
+      }
+    }
+    return '<div class="s-row"><div class="s-side ' + cls + '"><span class="no">' + number +
+      '</span><span class="code">' + renderCode(line.text, lang, wordPart) + '</span></div></div>';
   }
   const sign = row.type === '-' ? '−' : row.type;
   const cls = row.type === '+' ? 'add' : row.type === '-' ? 'del' : 'ctx';
-  return '<div class="u-row ' + cls + (row.start ? ' hunk-start' : '') + '">' +
+  return '<div class="u-row ' + cls + (row.start && !virtual ? ' hunk-start' : '') + '">' +
     '<span class="marker" aria-hidden="true">' + sign + '</span>' +
     '<span class="no">' + (row.oldLine ?? '') + '</span><span class="no">' + (row.newLine ?? '') + '</span>' +
     '<span class="code">' + renderCode(row.text, lang) + '</span></div>';
@@ -74,35 +52,49 @@ function renderRow(row, lang, side) {
 
 let observer;
 let chunks = [];
-const anchor = row => row.header || row.start || row.left?.start || row.right?.start;
-
-// Keep hunk anchors mounted and remember measured heights for wrapped lines.
 function renderRows(hunks, lang) {
   const split = state.view === 'split';
-  const rows = [];
-  for (const hunk of hunks) {
-    if (hunk.header) rows.push({ header: hunk.header });
-    for (const row of split ? pairLines(hunk.lines) : hunk.lines) {
-      if (!state.hideContext || row.type !== ' ') rows.push(row);
-    }
-  }
-  const virtual = rows.length > 1000 && 'IntersectionObserver' in window;
-  const pane = side => {
+  const virtual = hunks.reduce((n, h) => n + h.lines.length, 0) > 1000 && 'IntersectionObserver' in globalThis;
+  function renderBatch(rows, side) {
     if (!virtual) return rows.map(row => renderRow(row, lang, side)).join('');
     let html = '';
-    for (let i = 0; i < rows.length;) {
-      const start = i++;
-      while (i < rows.length && i - start < 80 && !anchor(rows[i])) i++;
-      const batch = rows.slice(start, i);
+    for (let i = 0; i < rows.length; i += 80) {
+      const batch = rows.slice(i, i + 80);
       const id = chunks.push({ batch, lang, side }) - 1;
-      const cls = anchor(batch[0]) ? 'chunk-anchor' : '';
-      html += '<div class="' + cls + '" data-chunk="' + id + '"></div>';
+      html += '<div data-chunk="' + id + '"></div>';
     }
     return html;
-  };
-  if (!split) return pane(null);
+  }
+
+  if (!split) {
+    return hunks.map(hunk => {
+      const header = hunk.header ? renderRow(hunk, lang) : '';
+      const start = hunk.lines.findIndex(line => line.start);
+      if (!virtual || start < 0) return header + renderBatch(hunk.lines);
+      return header + renderBatch(hunk.lines.slice(0, start)) + '<div class="chunk-anchor"></div>' +
+        renderBatch(hunk.lines.slice(start));
+    }).join('');
+  }
+
+  const blocks = [];
+  for (const hunk of hunks) {
+    if (hunk.header) blocks.push({ header: hunk.header });
+    for (const block of splitBlocks(hunk.lines)) blocks.push(block);
+  }
+  function pane(side) {
+    const opposite = side === 'left' ? 'right' : 'left';
+    return blocks.map(block => {
+      if (block.header) return renderRow(block, lang);
+      const rows = block[side].map((line, i) => ({ line, other: block.change && block[opposite][i] }));
+      const html = renderBatch(rows, side);
+      if (!block.change) return html;
+      const anchor = block.start ? ' class="hunk-start"' : '';
+      return '<div data-change="' + block.change + '"' + anchor + '>' + html + '</div>';
+    }).join('');
+  }
   return '<div class="split-panes">' +
     '<div class="split-col"><div class="pane-label">编码前</div><div class="diff-scroll" data-side="old">' + pane('left') + '</div></div>' +
+    '<div class="change-gutter" aria-hidden="true"><canvas></canvas></div>' +
     '<div class="split-col"><div class="pane-label">改完后</div><div class="diff-scroll" data-side="new">' + pane('right') + '</div></div></div>';
 }
 
@@ -113,7 +105,7 @@ function mountRows(body) {
       if (!target.isConnected) continue;
       const { batch, lang, side } = chunks[target.dataset.chunk];
       if (isIntersecting && !target.firstChild) {
-        target.innerHTML = batch.map(row => renderRow(row, lang, side)).join('');
+        target.innerHTML = batch.map(row => renderRow(row, lang, side, true)).join('');
         target.style.height = '';
       } else if (!isIntersecting && target.firstChild) {
         target.style.height = target.offsetHeight + 'px';

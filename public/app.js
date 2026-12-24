@@ -2,7 +2,7 @@ import { initReview, bindReview, matchesReview, directoryTree } from './review.j
 import { $, $$, state, localStorageGet, localStorageSet, FONT_STACKS, clampSidebarWidth, clampFontSize, DEFAULT_FONT_FAMILY } from './state.js';
 import { esc } from './highlight.js';
 import { renderFileBody, canExpand, mountRows } from './render.js';
-import { invalidatePaneMetrics, alignPanes, onPaneScroll, jumpHunk } from './scroll.js';
+import { observePanes, invalidatePaneMetrics, alignPanes, onPaneScroll, jumpHunk } from './scroll.js';
 import { renderTurnSelect, renderSummary } from './history.js';
 import { api, blobText } from './api.js';
 import { expandToFullFile } from './full-file.js';
@@ -234,6 +234,7 @@ function renderDiff({ keepScroll = false } = {}) {
   }
   body.innerHTML = renderFileBody(file);
   mountRows(body);
+  observePanes();
   body.classList.toggle('is-split', Boolean(body.querySelector('.split-panes')));
   invalidatePaneMetrics();
   if (snapshot) restoreScroll(snapshot);
