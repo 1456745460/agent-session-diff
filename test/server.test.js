@@ -79,6 +79,7 @@ test('clean-turns API removes turns before today and keeps today\'s', async () =
     body: JSON.stringify(body),
   });
   try {
+    assert.equal((await post({ dryRun: 'true' })).status, 400);
     assert.equal((await (await post({ dryRun: true })).json()).removed, 1, 'dry run counts without deleting');
     assert.equal(listTurns(dir).length, 2);
 
@@ -127,4 +128,48 @@ test('bootstrap exposes roots and /api/file reads the requested root', async () 
     server.closeAllConnections?.();
     server.close();
   }
+});
+
+test('lazy review exposes exact totals, per-file changes, search, whitespace and export', async t => {
+  const { beginTurn, finishTurn } = await import('../src/turns.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-review-'));
+  const opts = { sessionId: 'review' };
+  fs.writeFileSync(path.join(dir, 'a b.txt'), 'a b\n');
+  beginTurn(dir, opts);
+  fs.writeFileSync(path.join(dir, 'a b.txt'), 'ab\n');
+  fs.writeFileSync(path.join(dir, '大.txt'), 'line\n'.repeat(20000) + 'needle\n');
+  const turn = finishTurn(dir, opts);
+  const { server, port } = await startWebServer({ port: 0, recordRuntime: false });
+  t.after(() => server.close());
+  const get = route => fetch('http://127.0.0.1:' + port + '/api/' + route.replace('?', '?turn=' + turn.id + '&'));
+  const data = await (await get('bootstrap?lazy=1')).json();
+  assert.equal(data.summary.insertions, 20002);
+  assert.equal(data.files[0].hunks, undefined);
+  assert.equal((await (await get('diff?path=大.txt')).json()).truncated, true);
+  assert.deepEqual((await (await get('diff?path=a+b.txt&ignore=1')).json()).hunks, []);
+  assert.deepEqual((await (await get('search?q=needle')).json()).matches, [1]);
+  assert.match(await (await get('export?root=0')).text(), /\+needle/);
+});
+
+test('older rounds with misparsed paths are repaired from the archived patch', async t => {
+  const { beginTurn, finishTurn } = await import('../src/turns.js');
+  const { turnJsonPath } = await import('../src/turns/repository.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sdiff-legacy-'));
+  const opts = { sessionId: 'legacy-patch' };
+  fs.writeFileSync(path.join(dir, 'demo.md'), '-- old\n');
+  beginTurn(dir, opts);
+  fs.writeFileSync(path.join(dir, 'demo.md'), '++ new\n');
+  const turn = finishTurn(dir, opts);
+  delete turn.formatVersion;
+  turn.files[0].path = 'new';
+  turn.stats.insertions = 0;
+  fs.writeFileSync(turnJsonPath(turn.project, turn.id), JSON.stringify(turn));
+  const { server, port } = await startWebServer({ port: 0, recordRuntime: false });
+  t.after(() => server.close());
+  const api = 'http://127.0.0.1:' + port + '/api/';
+  const data = await (await fetch(api + 'bootstrap?lazy=1&turn=' + turn.id)).json();
+  assert.equal(data.files[0].path, 'demo.md');
+  assert.equal(data.summary.insertions, 1);
+  const file = await fetch(api + 'file?path=demo.md&turn=' + turn.id);
+  assert.equal((await file.json()).text, '++ new\n');
 });

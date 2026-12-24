@@ -10,10 +10,11 @@ import {
   cleanTurns,
   finishTurn,
   findOpenStatesForSession,
-  getTurn,
+  findTurn,
   lastTurn,
   listOpenStates,
   listProjects,
+  listTurns,
 } from '../src/turns.js';
 import { paths, DEFAULT_PORT, normalizeProjectDir } from '../src/paths.js';
 import { isCurrentService } from '../src/service.js';
@@ -38,7 +39,10 @@ function parseArgs(argv) {
     } else if (arg === '-p') {
       out.path = argv[++i];
     } else if (arg.startsWith('--')) {
-      const [key, inline] = arg.slice(2).split('=');
+      const separator = arg.indexOf('=');
+      const key = separator < 0 ? arg.slice(2) : arg.slice(2, separator);
+      const inline = separator < 0 ? undefined : arg.slice(separator + 1);
+      if (key === 'keep' && key in out) throw new Error('--keep 只能指定一次');
       if (inline !== undefined) out[key] = inline;
       else if (argv[i + 1] && !argv[i + 1].startsWith('-')) out[key] = argv[++i];
       else out[key] = true;
@@ -166,7 +170,7 @@ async function ensureServer(port) {
     if (!body) continue;
     // Reuse only a service from this code directory that can still read its own
     // cwd; older servers omit cwdOk, and a deleted cwd breaks every git child.
-    if (isCurrentService(body, CODE_ROOT) && body.cwdOk === true) {
+    if (isCurrentService(body, CODE_ROOT) && body.version === 2 && body.cwdOk === true) {
       return { ...body, started: false };
     }
     // A service whose code directory moved still answers /api/* from memory but
@@ -222,7 +226,7 @@ function printHelp() {
   sdiff serve   [--port 4399]                            只启动本地服务
   sdiff list    [--json]                                 列出所有项目的轮次
   sdiff status  [--session id]                           当前轮次状态
-  sdiff clean   [--keep 20]                              每个项目只保留最近 N 轮
+  sdiff clean   [--keep 20] [--dry-run]                  当前项目只保留最近 N 轮
   sdiff doctor                                           环境自检
   sdiff version                                          版本号
 
@@ -275,6 +279,7 @@ async function cmdFinish(args) {
     const names = turn.roots.map((root) => (root.missing ? `${root.name}（已不可用）` : root.name));
     process.stdout.write(`  项目 ${turn.roots.length} 个：${names.join('、')}\n`);
   }
+  if (turn.truncated) console.log('  部分差异预览已截断，统计包含全部变更');
   const skipped = turn.skipped || [];
   if (skipped.length) {
     const listed = skipped
@@ -303,21 +308,11 @@ async function cmdFinish(args) {
   }
 }
 
-/** A turn of this conversation may be archived under another project root. */
-function findTurnAnywhere(id) {
-  for (const project of listProjects()) {
-    if (!project.turns.some((turn) => turn.id === id)) continue;
-    const turn = getTurn(project.project, id);
-    if (turn) return turn;
-  }
-  return null;
-}
-
 async function cmdOpen(args) {
   const dir = projectPath(args);
   const port = Number(args.port || DEFAULT_PORT);
   const turn = args.turn && args.turn !== true
-    ? findTurnAnywhere(String(args.turn))
+    ? findTurn(String(args.turn))
     : lastTurn(dir);
   if (!turn) {
     process.stdout.write(`还没有轮次。先运行 sdiff begin，改完再 sdiff finish。\n`);
@@ -405,10 +400,24 @@ function cmdStatus(args) {
 }
 
 function cmdClean(args) {
+  if (args.help) return printHelp();
+  const allowed = new Set(['_', 'keep', 'dry-run', 'path']);
+  if (args._.length !== 1 || Object.keys(args).some(key => !allowed.has(key)) ||
+      ('path' in args && (typeof args.path !== 'string' || !args.path.trim()))) {
+    throw new Error('清理参数无效，请使用 sdiff clean [--path 目录] [--keep N] [--dry-run]');
+  }
   const dir = projectPath(args);
-  const keep = Number(args.keep || 20);
+  const value = args.keep ?? '20';
+  if (typeof value !== 'string' || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error('--keep 需要非负安全整数');
+  }
+  const keep = Number(value);
+  if ('dry-run' in args) {
+    console.log('预计清理 ' + Math.max(0, listTurns(dir).length - keep) + ' 轮');
+    return;
+  }
   const removed = cleanTurns(dir, keep);
-  gcStore();
+  if (removed) gcStore();
   process.stdout.write(`清理了 ${removed} 轮（保留最近 ${keep} 轮）\n`);
 }
 

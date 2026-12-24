@@ -1,24 +1,12 @@
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
+import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { paths, DEFAULT_PORT } from './paths.js';
-import { ensureStore, gc, readBlob, listTree } from './store.js';
-import {
-  cleanTurnsBeforeToday,
-  getTurn,
-  lastTurn,
-  listProjects,
-  listTurns,
-  listTurnsBeforeToday,
-  normalizeRoots,
-  normalizeTurnFiles,
-  turnPayload,
-} from './turns.js';
-
+import { ensureStore, listTree } from './store.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -96,84 +84,35 @@ function readBody(req) {
   });
 }
 
-function findTurn(id) {
-  if (!id) return null;
-  for (const project of listProjects()) {
-    const hit = project.turns.find((t) => t.id === id);
-    if (hit) return getTurn(project.project, id);
-  }
-  return null;
-}
-
-function projectTurns(projectDir, limit = 60) {
-  return listTurns(projectDir).slice(0, limit).map((t) => ({
-    id: t.id,
-    label: t.label,
-    startedAt: t.startedAt,
-    finishedAt: t.finishedAt,
-    stats: t.stats,
-    roots: normalizeRoots(t).length || 1,
-    status: t.status || 'done',
-  }));
-}
-
-function bootstrapData({ turnId, projectDir }) {
-  const projects = listProjects();
-  let turn = turnId ? findTurn(turnId) : null;
-
-  if (!turn && projectDir) {
-    turn = lastTurn(projectDir);
-  }
-  if (!turn) {
-    turn = projects[0] ? getTurn(projects[0].project, projects[0].turns[0].id) : null;
-  }
-
-  if (!turn) {
-    return { projects: [], project: null, turns: [], turn: null, files: [], summary: { files: 0, insertions: 0, deletions: 0 } };
-  }
-
-  const payload = turnPayload(turn.project, turn);
-  return {
-    projects: projects.map((p) => ({
-      project: p.project,
-      name: p.name,
-      turns: p.turns.slice(0, 60),
-    })),
-    project: { path: turn.project, name: turn.projectName },
-    turns: projectTurns(turn.project),
-    turn: payload.turn,
-    roots: payload.roots,
-    home: os.homedir(),
-    files: payload.files,
-    summary: payload.summary,
-    truncated: payload.truncated,
-    patchBytes: payload.patchBytes,
-    open: Boolean(turn.open),
-  };
-}
-
-/** Path whitelist of one root, so /api/file cannot read arbitrary paths. */
-function guardPath(turn, filePath, rootIndex = 0) {
-  const allowed = new Set();
-  for (const file of normalizeTurnFiles(turn)) {
-    if (file.root !== rootIndex) continue;
-    if (file.path) allowed.add(file.path);
-    if (file.oldPath) allowed.add(file.oldPath);
-  }
-  return allowed.has(filePath);
-}
-
-function rootIndexParam(url) {
-  const raw = url.searchParams.get('root');
-  if (raw === null || raw === '') return 0;
-  const index = Number(raw);
-  return Number.isInteger(index) && index >= 0 ? index : 0;
-}
-
-function rootTree(turn, rootIndex, side) {
-  const root = normalizeRoots(turn)[rootIndex];
-  if (!root) return null;
-  return side === 'old' ? root.beforeTree : root.afterTree;
+// Keep synchronous Git, decompression and catalog work off the HTTP/SSE loop.
+function reviewQueue(server) {
+  const pending = new Map();
+  let worker;
+  let sequence = 0;
+  server.once('close', () => worker?.terminate());
+  return (url, dryRun) => new Promise((resolve, reject) => {
+    if (!worker) {
+      worker = new Worker(new URL('./review-worker.js', import.meta.url), { execArgv: [] });
+      worker.on('message', ({ id, result, error }) => {
+        const request = pending.get(id);
+        pending.delete(id);
+        if (error) request.reject(new Error(error));
+        else request.resolve(result);
+      });
+      worker.on('error', err => {
+        for (const request of pending.values()) request.reject(err);
+        pending.clear();
+      });
+      worker.on('exit', () => {
+        worker = null;
+        for (const request of pending.values()) request.reject(new Error('审查服务已停止'));
+        pending.clear();
+      });
+    }
+    const id = ++sequence;
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ id, url: url.href, dryRun });
+  });
 }
 
 async function handleApi(req, res, url, state) {
@@ -186,7 +125,7 @@ async function handleApi(req, res, url, state) {
       port: state.port,
       pid: process.pid,
       clients: state.clients.size,
-      version: 1,
+      version: 2,
       // A cwd that was deleted still accepts requests but breaks every git
       // child, so the CLI replaces this service when cwdOk is false.
       cwd,
@@ -198,78 +137,18 @@ async function handleApi(req, res, url, state) {
     return true;
   }
 
-  if (route === '/api/bootstrap') {
-    const turnId = url.searchParams.get('turn') || undefined;
-    const projectDir = url.searchParams.get('project') || undefined;
-    sendJson(res, 200, bootstrapData({ turnId, projectDir }));
-    return true;
-  }
-
-  if (route === '/api/turn') {
-    const id = url.searchParams.get('turn');
-    const context = url.searchParams.get('context');
-    const turn = id ? findTurn(id) : null;
-    if (!turn) {
-      sendJson(res, 404, { error: 'turn not found' });
-      return true;
-    }
-    const payload = turnPayload(turn.project, turn, {
-      context: context === null ? undefined : Number(context),
-    });
-    sendJson(res, 200, {
-      turn: payload.turn,
-      roots: payload.roots,
-      files: payload.files,
-      summary: payload.summary,
-      truncated: payload.truncated,
-      patchBytes: payload.patchBytes,
-    });
-    return true;
-  }
-
-  if (route === '/api/file') {
-    const id = url.searchParams.get('turn');
-    const filePath = url.searchParams.get('path');
-    const side = url.searchParams.get('side') === 'old' ? 'old' : 'new';
-    const rootIndex = rootIndexParam(url);
-    const turn = id ? findTurn(id) : null;
-    if (!turn || !filePath || !guardPath(turn, filePath, rootIndex)) {
-      sendJson(res, 404, { error: 'file not found' });
-      return true;
-    }
-    const tree = rootTree(turn, rootIndex, side);
-    const blob = readBlob(tree, filePath);
-    if (blob === null) {
-      sendJson(res, 404, { error: 'blob not found' });
-      return true;
-    }
-    sendJson(res, 200, { text: blob.toString('utf8').slice(0, 4_000_000) });
-    return true;
-  }
-
-  if (route === '/api/raw') {
-    const id = url.searchParams.get('turn');
-    const filePath = url.searchParams.get('path');
-    const side = url.searchParams.get('side') === 'old' ? 'old' : 'new';
-    const rootIndex = rootIndexParam(url);
-    const turn = id ? findTurn(id) : null;
-    if (!turn || !filePath || !guardPath(turn, filePath, rootIndex)) {
-      sendText(res, 404, 'not found');
-      return true;
-    }
-    const tree = rootTree(turn, rootIndex, side);
-    const blob = readBlob(tree, filePath);
-    if (blob === null) {
-      sendText(res, 404, 'not found');
-      return true;
-    }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
-      'content-type': IMAGE_MIME[ext] || 'application/octet-stream',
-      'cache-control': 'no-store',
-      'content-length': blob.length,
-    });
-    res.end(blob);
+  if (['/api/bootstrap', '/api/projects', '/api/turn', '/api/file', '/api/raw',
+    '/api/diff', '/api/export', '/api/search'].includes(route)) {
+    const result = await state.review(url);
+    if (result === null) sendJson(res, 404, { error: 'not found' });
+    else if (route === '/api/raw') {
+      const ext = path.extname(url.searchParams.get('path')).toLowerCase();
+      res.writeHead(200, { 'content-type': IMAGE_MIME[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+      res.end(result);
+    } else if (route === '/api/export') {
+      res.setHeader('content-disposition', 'attachment; filename="changes.patch"');
+      sendText(res, 200, result, 'text/x-patch');
+    } else sendJson(res, 200, result);
     return true;
   }
 
@@ -299,26 +178,21 @@ async function handleApi(req, res, url, state) {
     return true;
   }
 
-  if (route === '/api/projects') {
-    sendJson(res, 200, { projects: listProjects() });
-    return true;
-  }
-
   if (route === '/api/clean-turns' && req.method === 'POST') {
-    const raw = await readBody(req);
-    let payload = {};
-    try { payload = JSON.parse(raw || '{}'); } catch {}
-    if (payload.dryRun === true) {
-      sendJson(res, 200, { dryRun: true, removed: listTurnsBeforeToday().length });
+    let payload;
+    try { payload = JSON.parse(await readBody(req)); } catch {}
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        Object.keys(payload).some(key => key !== 'dryRun') ||
+        ('dryRun' in payload && typeof payload.dryRun !== 'boolean')) {
+      sendJson(res, 400, { error: '无效的清理参数' });
       return true;
     }
-    const removed = cleanTurnsBeforeToday();
-    if (removed) {
-      gc();
+    const { dryRun, removed } = await state.review(url, payload.dryRun === true);
+    if (removed && !dryRun) {
       const message = `data: ${JSON.stringify({ type: 'turns-cleaned', removed, at: Date.now() })}\n\n`;
       for (const client of state.clients) client.write(message);
     }
-    sendJson(res, 200, { dryRun: false, removed });
+    sendJson(res, 200, { dryRun, removed });
     return true;
   }
 
@@ -388,6 +262,7 @@ export async function startWebServer({ port = DEFAULT_PORT, recordRuntime = true
     }
   });
 
+  state.review = reviewQueue(server);
   await new Promise((resolve, reject) => {
     server.once('error', (err) => {
       if (err.code === 'EADDRINUSE') {
@@ -425,6 +300,11 @@ export async function startWebServer({ port = DEFAULT_PORT, recordRuntime = true
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 500).unref();
   };
+  server.once('close', () => {
+    clearInterval(ping);
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
+  });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 

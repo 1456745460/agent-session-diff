@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { withLock, withWriter, withMaintenance } from './locks.js';
 import { git } from './git.js';
 import { excludePathspecs, excludesFileFor, oversizeFiles } from './ignore.js';
 import { normalizeProjectDir, paths, projectHash } from './paths.js';
@@ -31,7 +32,9 @@ export function ensureStore() {
   ensureDir(paths.excludes);
 
   const head = path.join(paths.objects, 'HEAD');
-  if (!fs.existsSync(head)) {
+  if (fs.existsSync(head)) return paths.objects;
+  withLock('init', () => {
+    if (fs.existsSync(head)) return;
     ensureDir(paths.objects);
     git(['init', '--bare', '--quiet', paths.objects], { cwd: paths.home });
     // A bare repo refuses work-tree operations; we always pass --work-tree, so
@@ -39,7 +42,7 @@ export function ensureStore() {
     git(['--git-dir', paths.objects, 'config', 'core.bare', 'false'], { cwd: paths.home });
     git(['--git-dir', paths.objects, 'config', 'gc.auto', '0'], { cwd: paths.home });
     git(['--git-dir', paths.objects, 'config', 'core.logAllRefUpdates', 'false'], { cwd: paths.home });
-  }
+  });
   return paths.objects;
 }
 
@@ -58,33 +61,6 @@ function gitEnv(projectDir) {
     GIT_COMMITTER_NAME: 'sdiff',
     GIT_COMMITTER_EMAIL: 'sdiff@localhost',
   };
-}
-
-function withIndexLock(projectDir, fn) {
-  const lock = path.join(paths.state, `${projectHash(projectDir)}.lock`);
-  let fd = null;
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    try {
-      fd = fs.openSync(lock, 'wx');
-      break;
-    } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      const age = Date.now() - fs.statSync(lock).mtimeMs;
-      if (age > 30_000) {
-        // Stale lock from a killed process.
-        try { fs.unlinkSync(lock); } catch {}
-        continue;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-  if (fd === null) throw new Error(`另一个 sdiff 进程正在操作 ${projectDir}，稍后重试`);
-  try {
-    return fn();
-  } finally {
-    try { fs.closeSync(fd); } catch {}
-    try { fs.unlinkSync(lock); } catch {}
-  }
 }
 
 function gitConfigFor(excludesFile) {
@@ -141,7 +117,7 @@ export function revParse(ref, { allowMissing = false } = {}) {
 export function snapshot(projectDir, { ref, message, parent = null } = {}) {
   projectDir = normalizeProjectDir(projectDir);
   ensureStore();
-  return withIndexLock(projectDir, () => {
+  return withWriter(() => withLock('index-' + projectHash(projectDir), () => {
     const env = gitEnv(projectDir);
     const excludesFile = excludesFileFor(projectDir);
     const config = gitConfigFor(excludesFile);
@@ -185,7 +161,7 @@ export function snapshot(projectDir, { ref, message, parent = null } = {}) {
       git(['update-ref', ref, commit], { env, cwd: projectDir });
     }
     return { tree, commit, ref: ref || null, skipped };
-  });
+  }));
 }
 
 /** Load a tree into a path → entry map (path is the full repo-relative path). */
@@ -213,7 +189,7 @@ export function readBlob(treeish, filePath) {
   });
 }
 
-export function diffTrees(before, after, { context = 3 } = {}) {
+export function diffTrees(before, after, { context = 3, files = [], ignore = false, binary = false } = {}) {
   const args = [
     '--no-pager',
     'diff',
@@ -221,60 +197,55 @@ export function diffTrees(before, after, { context = 3 } = {}) {
     '--no-ext-diff',
     '--no-textconv',
     '-M',
+    ...(ignore ? ['-w'] : []),
+    ...(binary ? ['--binary'] : []),
     `--unified=${context}`,
     before || EMPTY_TREE,
     after || EMPTY_TREE,
+    '--', ...files.map(name => ':(literal)' + name),
   ];
   return git(args, { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
 }
 
 export function diffStat(before, after) {
-  const out = git(['--no-pager', 'diff', '--numstat', '-M', '--no-color', before || EMPTY_TREE, after || EMPTY_TREE], {
-    env: { GIT_DIR: paths.objects },
-    cwd: objectsCwd(),
+  const raw = git(['diff', '--numstat', '-z', '-M', '--no-ext-diff', '--no-textconv', before, after], {
+    env: { GIT_DIR: paths.objects }, cwd: objectsCwd(),
   });
+  const fields = raw.split('\0');
   const files = [];
-  for (const line of out.split('\n')) {
-    if (!line.trim()) continue;
-    const [a, d, ...rest] = line.split('\t');
-    const file = rest.join('\t');
-    // Rename entries are "old => new" in numstat; the patch carries details.
-    files.push({
-      path: file,
-      insertions: a === '-' ? null : Number(a),
-      deletions: d === '-' ? null : Number(d),
-      binary: a === '-' && d === '-',
-    });
+  for (let i = 0; i < fields.length - 1; i++) {
+    const [added, deleted, ...parts] = fields[i].split('\t');
+    let name = parts.join('\t');
+    let oldPath;
+    if (!name) {
+      oldPath = fields[++i];
+      name = fields[++i];
+    }
+    files.push({ path: name, oldPath, insertions: Number(added) || 0,
+      deletions: Number(deleted) || 0, binary: added === '-' });
   }
   return files;
 }
 
-export function lastCommitFor(prefix) {
-  const out = git(['for-each-ref', '--format=%(objectname) %(refname)', prefix], {
-    env: { GIT_DIR: paths.objects },
-    cwd: objectsCwd(),
-    allowFailure: true,
-  });
-  if (!out) return null;
-  const rows = out.trim().split('\n').filter(Boolean);
-  if (!rows.length) return null;
-  return rows[rows.length - 1].split(' ')[0];
-}
-
-export function deleteRefs(prefix) {
-  const out = git(['for-each-ref', '--format=%(refname)', prefix], { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
-  const refs = out.split('\n').filter(Boolean);
-  for (const ref of refs) {
-    git(['update-ref', '-d', ref], { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() });
+export function deleteRefs(prefix, turnIds) {
+  const options = { env: { GIT_DIR: paths.objects }, cwd: objectsCwd() };
+  const out = git(['for-each-ref', '--format=%(refname)', prefix], options);
+  const commands = [];
+  for (const ref of out.split('\n')) {
+    if (!ref) continue;
+    const id = ref.slice(prefix.length).split('/')[0];
+    if (!turnIds || turnIds.has(id)) commands.push('delete ' + ref);
   }
-  return refs.length;
+  if (commands.length) {
+    git(['update-ref', '--stdin'], { ...options, input: commands.join('\n') + '\n' });
+  }
+  return commands.length;
 }
 
 export function gc() {
-  git(['--git-dir', paths.objects, 'gc', '--prune=now', '--quiet'], {
+  return withMaintenance(() => git(['--git-dir', paths.objects, 'gc', '--prune=now', '--quiet'], {
     cwd: objectsCwd(),
-    allowFailure: true,
-  });
+  }));
 }
 
 export const EMPTY_TREE_SHA = EMPTY_TREE;

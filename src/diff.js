@@ -56,18 +56,17 @@ function parseHunkHeader(line) {
  * Parse a `git diff` patch into a file list with hunks and line numbers.
  * Never throws on unknown lines — unknown metadata is kept as `meta`.
  */
-export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000 } = {}) {
+export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000, metadataOnly = false } = {}) {
   const files = [];
   let file = null;
   let hunk = null;
   let oldLine = 0;
   let newLine = 0;
   let truncated = false;
+  let displayed = 0;
 
   const finishFile = () => {
     if (!file) return;
-    file.insertions = file.hunks.reduce((n, h) => n + h.lines.filter((l) => l.type === '+').length, 0);
-    file.deletions = file.hunks.reduce((n, h) => n + h.lines.filter((l) => l.type === '-').length, 0);
     if (!file.path) file.path = file.newPath || file.oldPath || '';
     if (!file.oldPath) file.oldPath = file.path;
     file.image = isImagePath(file.path);
@@ -91,8 +90,9 @@ export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000 } =
         truncated = true;
         break;
       }
-      file = { path: '', oldPath: '', newPath: '', status: 'M', binary: false, hunks: [], meta: [] };
-      const paths = /^diff --git (.+?) (b\/.*)$/.exec(line);
+      displayed = 0;
+      file = { insertions: 0, deletions: 0, path: '', oldPath: '', newPath: '', status: 'M', binary: false, hunks: [], meta: [] };
+      const paths = /^diff --git (.+?) ("?b\/.*)$/.exec(line);
       if (paths) {
         file.oldPath = stripPrefix(paths[1]);
         file.newPath = stripPrefix(paths[2]);
@@ -110,13 +110,13 @@ export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000 } =
     if (line.startsWith('copy from ')) { file.oldPath = unquoteGitPath(line.slice(10)); file.status = 'C'; continue; }
     if (line.startsWith('copy to ')) { file.newPath = unquoteGitPath(line.slice(8)); file.status = 'C'; continue; }
     if (line.startsWith('index ')) continue;
-    if (line.startsWith('--- ')) {
-      const p = line.slice(4);
+    if (!hunk && line.startsWith('--- ')) {
+      const p = line.slice(4).replace(/\t$/, '');
       if (p !== '/dev/null') file.oldPath = stripPrefix(p);
       continue;
     }
-    if (line.startsWith('+++ ')) {
-      const p = line.slice(4);
+    if (!hunk && line.startsWith('+++ ')) {
+      const p = line.slice(4).replace(/\t$/, '');
       if (p !== '/dev/null') file.newPath = stripPrefix(p);
       continue;
     }
@@ -127,7 +127,7 @@ export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000 } =
       if (hunk) {
         oldLine = hunk.oldStart;
         newLine = hunk.newStart;
-        file.hunks.push(hunk);
+        if (!metadataOnly) file.hunks.push(hunk);
       }
       continue;
     }
@@ -144,12 +144,15 @@ export function parsePatch(patch, { maxFiles = 4000, maxLinesPerFile = 20000 } =
       continue;
     }
 
-    if (hunk.lines.length >= maxLinesPerFile) {
+    if (line[0] === '+') file.insertions++;
+    if (line[0] === '-') file.deletions++;
+    if (displayed++ >= maxLinesPerFile) {
+      file.truncated = true;
       truncated = true;
-      hunk = null;
       continue;
     }
 
+    if (metadataOnly) continue;
     const marker = line[0] || ' ';
     const text = line.slice(1);
     if (marker === '+') {

@@ -1,3 +1,6 @@
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -277,4 +280,115 @@ test('turnPayload normalizes a turn written before multi-root support', () => {
   assert.equal(payload.roots[0].path, normalizeProjectDir(dir));
   assert.ok(payload.files.every((file) => file.root === 0));
   assert.ok(payload.files.some((file) => file.path === 'a.txt'));
+});
+
+const cli = fileURLToPath(new URL('../bin/sdiff.js', import.meta.url));
+
+test('invalid retention and dry runs preserve all history', () => {
+  const dir = project();
+  const opts = { sessionId: 'keep-validation' };
+  beginTurn(dir, opts);
+  finishTurn(dir, opts);
+  for (const arg of ['--kepp', '--keep', '--keep=', '--keep=abc', '--keep=0=oops', '--keep=-1', '--keep=1.2', '--keep=9007199254740992']) {
+    assert.notEqual(spawnSync(process.execPath, [cli, 'clean', arg], { cwd: dir }).status, 0);
+  }
+  assert.throws(() => cleanTurns(dir, NaN));
+  assert.equal(spawnSync(process.execPath, [cli, 'clean', '--keep=0', '--dry-run'], { cwd: dir }).status, 0);
+  assert.equal(listTurns(dir).length, 1);
+});
+
+test('failed auto-close preserves the original baseline for retry', () => {
+  const dir = project();
+  const opts = { sessionId: 'retry' };
+  const first = beginTurn(dir, opts);
+  const blocker = path.join(HOME, 'turns', projectHash(normalizeProjectDir(dir)));
+  fs.writeFileSync(blocker, 'blocked');
+  for (const forceNew of [false, true]) {
+    assert.throws(() => beginTurn(dir, { ...opts, forceNew }));
+    assert.equal(readState(dir, opts.sessionId).id, first.id);
+  }
+  fs.unlinkSync(blocker);
+  assert.equal(finishTurn(dir, opts).id, first.id);
+});
+
+test('concurrent joins retain all roots', async () => {
+  const dir = project();
+  const opts = { sessionId: 'parallel-joins' };
+  beginTurn(dir, opts);
+  await Promise.all([project(), project(), project()].map(cwd =>
+    promisify(execFile)(process.execPath, [cli, 'begin', '--session', opts.sessionId], { cwd })));
+  assert.equal(finishTurn(dir, opts).roots.length, 4);
+});
+
+test('clean and gc release old commits while preserving the newest tree', async () => {
+  const { gc, revParse, readBlob } = await import('../src/store.js');
+  const dir = project();
+  const opts = { sessionId: 'gc-test' };
+  beginTurn(dir, opts);
+  const old = finishTurn(dir, opts);
+  beginTurn(dir, opts);
+  const latest = finishTurn(dir, opts);
+  cleanTurns(dir, 1);
+  gc();
+  assert.equal(revParse(old.afterCommit + '^{commit}', { allowMissing: true }), null);
+  assert.ok(readBlob(latest.afterTree, 'index.js'));
+});
+
+test('damaged open state cannot silently turn into a new baseline', async () => {
+  const { sessionKey } = await import('../src/paths.js');
+  const dir = project();
+  const opts = { sessionId: 'damaged' };
+  beginTurn(dir, opts);
+  const file = path.join(HOME, 'state', projectHash(normalizeProjectDir(dir)), sessionKey(opts.sessionId) + '.json');
+  fs.writeFileSync(file, '{');
+  assert.throws(() => beginTurn(dir, opts));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{');
+});
+
+test('catalog rebuilds after corruption and drops removed turns', async () => {
+  const { findTurn, listProjects } = await import('../src/turns.js');
+  const dir = project();
+  const opts = { sessionId: 'catalog' };
+  beginTurn(dir, opts);
+  const turn = finishTurn(dir, opts);
+  const file = path.join(HOME, 'catalog', projectHash(normalizeProjectDir(dir)) + '.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{');
+  assert.equal(findTurn(turn.id).id, turn.id);
+  cleanTurns(dir, 0);
+  assert.equal(findTurn(turn.id), null);
+  assert.ok(!listProjects().some(p => p.project === normalizeProjectDir(dir)));
+});
+
+test('retry after a crash between publication and state removal reuses the published turn', async () => {
+  const { sessionStatePath } = await import('../src/turns/session.js');
+  const dir = project();
+  const opts = { sessionId: 'crash-retry' };
+  beginTurn(dir, opts);
+  const state = readState(dir, opts.sessionId);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'first\n');
+  const finished = finishTurn(dir, opts);
+  fs.writeFileSync(sessionStatePath(state.project, opts.sessionId), JSON.stringify(state));
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'later\n');
+  const retry = finishTurn(dir, opts);
+  assert.equal(retry.afterTree, finished.afterTree);
+  assert.equal(readState(dir, opts.sessionId), null);
+});
+
+test('simultaneous finish calls publish once and return the same result', async () => {
+  const dir = project();
+  const opts = { sessionId: 'concurrent-finish' };
+  beginTurn(dir, opts);
+  fs.writeFileSync(path.join(dir, 'done.txt'), 'ok\n');
+  const module = new URL('../src/turns.js', import.meta.url).href;
+  const code = 'import { finishTurn } from ' + JSON.stringify(module) + ';' +
+    'console.log(JSON.stringify(finishTurn(process.cwd(), { sessionId: "concurrent-finish" })))';
+  const finish = async () => {
+    const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { cwd: dir });
+    return JSON.parse(result.stdout);
+  };
+  const results = await Promise.all([finish(), finish(), finish()]);
+  assert.equal(results.filter(turn => turn.reused).length, 2);
+  assert.equal(new Set(results.map(turn => turn.finishedAt)).size, 1);
+  assert.equal(listTurns(dir).length, 1);
 });

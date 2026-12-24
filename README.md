@@ -71,7 +71,8 @@ sdiff finish --session "$PI_SESSION_ID"
 sdiff open [--turn <id>]           # 打开/聚焦页面，可指定历史轮次
 sdiff list [--json]                # 所有项目的轮次
 sdiff status [--session <id>]      # 当前有没有进行中的轮次
-sdiff clean --keep 20              # 每项目只留最近 20 轮，再 gc
+sdiff clean --keep 20              # 当前项目保留最近 20 轮，再 gc
+sdiff clean --keep 20 --dry-run    # 只预览将删除的轮次数
 sdiff serve --port 4399            # 只起服务（前台）
 sdiff doctor                       # 环境自检
 sdiff version                      # 版本号
@@ -122,9 +123,11 @@ sdiff 自带一份默认排除规则（`defaults/exclude`），**始终叠加**�
 
 CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 
-- **并排 / 统一**、同步滚动、收起未更改、行号、文件路径、字体、字号、上/下一个差异；并排时左右两栏是各自独立的滚动区，各有常驻可见的细滚动条，同步滚动开关只决定滚一侧时另一侧是否跟随（按行锚点对齐），不改布局；未勾选「收起未更改」时按整份文件显示（12,000 行内），勾选后只看差异块；设定记在 localStorage
+- **并排 / 统一**、同步滚动、收起未更改、行号、文件路径、字体、字号、上/下一个差异；并排时左右两栏是各自独立的滚动区，各有常驻可见的细滚动条，同步滚动开关只决定滚一侧时另一侧是否跟随（按行锚点对齐），不改布局；未勾选「收起未更改」时按整份文件显示（超过 1,000 行时分块渲染），勾选后只看差异块；设定记在 localStorage
 - 侧栏：改动概括、可筛选文件列表（只显示文件名，悬浮看完整路径）、可拖宽度；**跨项目轮次按项目分组**，组头是项目名 + 路径 + 该项目的文件数与增删；点文件一次只看那一个（打开一轮自动选中第一个）
-- 代码上方显示文件的绝对路径，点击复制到剪贴板
+- 文件列表可切换目录树，按状态筛选，勾选已审查文件。进度按轮次保存在当前浏览器。内容搜索匹配所有项目中新增和删除的行，历史搜索匹配项目、轮次 ID、日期和任务标签。
+- 代码上方的路径可复制，VS Code 链接打开当前工作区文件的首处变更。可折叠当前文件、忽略空白或按项目导出完整 Git 补丁。忽略空白只影响预览和内容搜索，统计和补丁保留全部变更。
+- 每个文件的差异预览上限为 20,000 行，超出会标记截断。统计来自 Git 的完整 numstat。
 - 语法高亮、并排时词级高亮、图片前后对比、二进制文件提示
 - 轮次下拉：按项目分组、宽度随窗口、长文案尾部省略，永远看当时的 before vs after
 - 顶部「清理历史」：确认后删除所有项目今天以前的轮次（今天的保留），随之刷新下拉，避免历史太多把下拉撑爆
@@ -140,6 +143,7 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 │   └── refs/turns/<project>/<id>/  # begin 和 end 两个 commit（GC 锚点）
 ├── indexes/<project>.index         # 每项目一个持久 index（stat cache）
 ├── excludes/<project>.ignore       # 合并后的排除规则（默认 → 全局 → .sdiffignore）
+├── catalog/<project>.json          # 可重建的轮次摘要索引
 ├── state/<project>/<session>.json  # 该会话进行中的轮次（含本轮所有项目根）
 ├── turns/<project>/<id>.json       # 轮次元数据（roots + 各根的文件列表）
 ├── turns/<project>/<id>.patch.gz   # 单项目轮次的 patch
@@ -152,9 +156,11 @@ CodeBuddy 深色双行设定页（固定深色，不做浅色切换）：
 1. `GIT_DIR` 指向共享裸库，`GIT_WORK_TREE` 指向项目，`GIT_INDEX_FILE` 指向该项目的持久 index
 2. 把「默认规则 → 用户全局 ignore → 项目 `.sdiffignore`」合并成 `excludes/<project>.ignore`，`git add -A` 用 `-c core.excludesFile=` 挂上它（项目 `.gitignore` 仍然优先），超过 2MB 的路径直接在 pathspec 层排除
 3. `git write-tree` 得到 tree
-4. `git commit-tree` + `update-ref refs/turns/...` 给 tree 一个 GC 锚点
+4. `git commit-tree` + `update-ref refs/turns/...` 给 tree 一个 GC 锚点。新轮次的 begin 独立创建，end 只引用同一轮、同一项目根的 begin。旧版历史中仍被保留提交引用的对象，需等引用它们的轮次也清理后才可回收。
 
 项目自己的 `.git` 完全不被触碰。不是 git 仓库的目录也能用。
+
+使用 `node test/benchmark.js` 可在临时目录测量 begin、finish、1,000 和 10,000 轮模拟历史的摘要及单文件加载时间。
 
 ## 已知取舍
 

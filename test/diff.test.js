@@ -120,3 +120,16 @@ test('inlineChange finds the changed middle', () => {
   assert.equal(d.changed, true);
   assert.equal(d.oldHead, 'const value = ');
 });
+
+test('file-like body lines stay in their hunk and the budget spans hunks', () => {
+  const result = parsePatch('diff --git a/demo b/demo\n@@ -1 +1 @@\n--- old\n+++ new\n@@ -7 +7 @@\n-a\n+b\n', { maxLinesPerFile: 2 });
+  assert.equal(result.files[0].path, 'demo');
+  assert.equal(result.files[0].hunks.length, 1);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.summary, { files: 1, insertions: 2, deletions: 2 });
+});
+
+test('quoted binary paths and tab terminated headers survive parsing', () => {
+  const patch = 'diff --git "a/图.png" "b/图.png"\nBinary files differ\ndiff --git a/a b b/a b\n--- a/a b\t\n+++ b/a b\t\n';
+  assert.deepEqual(parsePatch(patch).files.map(f => f.path), ['图.png', 'a b']);
+});

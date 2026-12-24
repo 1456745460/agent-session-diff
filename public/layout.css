@@ -1,0 +1,217 @@
+/* ---------- Layout ---------- */
+
+.layout {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
+}
+
+.sidebar {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.session-summary-card {
+  margin: 10px 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(49, 50, 68, 0.55);
+  border: 1px solid rgba(50, 230, 185, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  flex-shrink: 0;
+}
+.session-summary-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--fg-accent);
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+.session-summary-text {
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 12px 8px;
+  flex-shrink: 0;
+}
+.sidebar-title { font-weight: 600; color: var(--fg-title); }
+.file-stats { font-size: 12px; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+
+.search-wrap { padding: 0 12px 10px; flex-shrink: 0; }
+.search-wrap input {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  padding: 7px 10px;
+  outline: none;
+}
+.search-wrap input:focus { border-color: var(--fg-accent); }
+.search-wrap input::placeholder { color: var(--fg-muted); }
+
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 12px;
+  overflow: auto;
+  flex: 1;
+  overscroll-behavior: contain;
+}
+
+.file-item {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  color: var(--fg);
+}
+.file-item:hover { background: var(--bg-hover); }
+.file-item[aria-current="true"] { background: var(--bg-active); }
+.file-item .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-item .nums {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.file-item .nums .add { color: var(--add-fg); }
+.file-item .nums .del { color: var(--del-fg); }
+
+/* 多项目轮次：每个根一个分组标题，文件名前不再重复项目名。 */
+.file-group {
+  list-style: none;
+  padding: 10px 8px 4px;
+}
+.file-group:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+.file-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 0 2px;
+}
+.file-group-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.file-group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fg-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-group-path {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* 长路径保留尾部（项目名所在位置）。 */
+  direction: rtl;
+  text-align: left;
+}
+.file-group-stats {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.file-group-stats .add { color: var(--add-fg); }
+.file-group-stats .del { color: var(--del-fg); }
+
+/* 文件状态图标。图标存在 CSS token 里，data-status 决定用哪一个，颜色跟随 currentColor。 */
+:root {
+  --icon-status-add: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M10.4 3.4h3.2v6.9h6.9v3.2h-6.9v6.9h-3.2v-6.9H3.4v-3.2h7z'/%3E%3C/svg%3E");
+  --icon-status-mod: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Ccircle cx='12' cy='12' r='5'/%3E%3C/svg%3E");
+  --icon-status-del: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Crect x='3.4' y='10.4' width='17.2' height='3.2' rx='.6'/%3E%3C/svg%3E");
+  --icon-status-ren: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 2 20 20' fill='%23000'%3E%3Cpath d='M12 4l-1.4 1.4L16.2 11H4v2h12.2l-5.6 5.6L12 20l8-8z'/%3E%3C/svg%3E");
+  --icon-status-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 0 20 24' fill='%23000'%3E%3Cpath d='M15 1H5a2 2 0 0 0-2 2v12h2V3h10V1zm2 4H9a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H9V7h8v14z'/%3E%3C/svg%3E");
+  --icon-status-unknown: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23000'%3E%3Cpath d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm1-3h-2v2h2v-2zm-.5-11a4 4 0 0 0-4 4h2a2 2 0 1 1 2.8 1.8c-.9.5-1.3 1.2-1.3 2.2v.5h2v-.5c0-.7.4-1 1.2-1.5A4 4 0 0 0 12.5 6z'/%3E%3C/svg%3E");
+}
+
+.badge {
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  --badge-icon: var(--icon-status-mod);
+}
+.badge::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background-color: currentColor;
+  mask: var(--badge-icon) no-repeat center / contain;
+  /* 强制颜色模式会把 background-color 换掉，图标会消失，所以关掉这个替换。 */
+  forced-color-adjust: none;
+}
+.badge[data-status="A"] { color: var(--add-fg); --badge-icon: var(--icon-status-add); }
+.badge[data-status="D"] { color: var(--del-fg); --badge-icon: var(--icon-status-del); }
+.badge[data-status="M"] { color: var(--mod-fg); --badge-icon: var(--icon-status-mod); }
+.badge[data-status="R"] { color: var(--ren-fg); --badge-icon: var(--icon-status-ren); }
+.badge[data-status="C"] { color: var(--ren-fg); --badge-icon: var(--icon-status-copy); }
+.badge[data-status="?"] { color: var(--fg-muted); --badge-icon: var(--icon-status-unknown); }
+
+.sidebar-resizer {
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 5;
+}
+.sidebar-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0 1px;
+  background: rgba(255, 255, 255, 0.04);
+  border-left: 1px solid var(--border);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.sidebar-resizer:hover::before,
+body.is-resizing-sidebar .sidebar-resizer::before {
+  background: rgba(50, 230, 185, 0.18);
+  border-right: 1px solid rgba(50, 230, 185, 0.55);
+}
+body.is-resizing-sidebar { cursor: col-resize; user-select: none; }
+
+@media (hover: hover) {
+  .sidebar-resizer:hover::before { background: rgba(50, 230, 185, 0.18); }
+}
+
