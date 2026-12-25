@@ -2,8 +2,7 @@ import { state } from './state.js';
 import { esc, langOf, renderCode, withWordDiff } from './highlight.js';
 import { invalidatePaneMetrics } from './scroll.js';
 
-// Keep each edit as one scroll anchor on both sides. An insertion or
-// deletion has a zero-height edge in the opposite pane.
+// Each edit has one connector spanning the code and padding on both sides.
 function splitBlocks(lines) {
   const blocks = [];
   let i = 0;
@@ -25,6 +24,7 @@ function splitBlocks(lines) {
 }
 
 function renderRow(row, lang, side, virtual = false) {
+  if (!row) return '<div class="s-row"></div>';
   if (row.header) return '<div class="hunk-head">' + esc(row.header) + '</div>';
   if (side) {
     const { line, other } = row;
@@ -84,10 +84,17 @@ function renderRows(hunks, lang) {
   function pane(side) {
     const opposite = side === 'left' ? 'right' : 'left';
     return blocks.map(block => {
-      if (block.header) return renderRow(block, lang);
+      if (block.header) return '<div class="s-row">' + renderRow(block, lang) + '</div>';
       const rows = block[side].map((line, i) => ({ line, other: block.change && block[opposite][i] }));
-      const html = renderBatch(rows, side);
-      if (!block.change) return html;
+      if (!block.change) return renderBatch(rows, side);
+      // Split both panes at the same boundary, even across virtual chunks.
+      const paired = Math.min(block.left.length, block.right.length);
+      let html = renderBatch(rows.slice(0, paired), side) + renderBatch(rows.slice(paired), side);
+      const missing = block[opposite].length - rows.length;
+      if (missing > 0) {
+        html += '<div class="s-gap" aria-hidden="true">' +
+          renderBatch(Array(missing).fill(null), side) + '</div>';
+      }
       const anchor = block.start ? ' class="hunk-start"' : '';
       return '<div data-change="' + block.change + '"' + anchor + '>' + html + '</div>';
     }).join('');
@@ -100,24 +107,44 @@ function renderRows(hunks, lang) {
 
 function mountRows(body) {
   if (!chunks.length) return;
+  // With sync disabled either pane can bring a pair of chunks into view.
+  const panes = [...body.querySelectorAll('.diff-scroll')];
+  const columns = (panes.length ? panes : [body]).map(pane => pane.querySelectorAll('[data-chunk]'));
+  const groups = new Map();
   observer = new IntersectionObserver(entries => {
+    const changed = new Set();
     for (const { target, isIntersecting } of entries) {
       if (!target.isConnected) continue;
-      const { batch, lang, side } = chunks[target.dataset.chunk];
-      if (isIntersecting && !target.firstChild) {
-        target.innerHTML = batch.map(row => renderRow(row, lang, side, true)).join('');
-        target.style.height = '';
-      } else if (!isIntersecting && target.firstChild) {
-        target.style.height = target.offsetHeight + 'px';
-        target.replaceChildren();
+      const group = groups.get(target);
+      if (isIntersecting) group.visible.add(target);
+      else group.visible.delete(target);
+      changed.add(group);
+    }
+    for (const { nodes, visible } of changed) {
+      if (visible.size && !nodes[0].firstChild) {
+        for (const node of nodes) {
+          const { batch, lang, side } = chunks[node.dataset.chunk];
+          node.innerHTML = batch.map(row => renderRow(row, lang, side, true)).join('');
+          node.style.height = '';
+        }
+      } else if (!visible.size && nodes[0].firstChild) {
+        const height = Math.max(...nodes.map(node => node.offsetHeight));
+        for (const node of nodes) {
+          node.style.height = height + 'px';
+          node.replaceChildren();
+        }
       }
     }
     invalidatePaneMetrics();
   }, { rootMargin: '500px', scrollMargin: '500px' });
-  for (const node of body.querySelectorAll('[data-chunk]')) {
-    node.style.height = 'calc(var(--diff-line-height) * ' + chunks[node.dataset.chunk].batch.length + ')';
-    observer.observe(node);
-  }
+  columns[0].forEach((_, index) => {
+    const group = { nodes: columns.map(column => column[index]), visible: new Set() };
+    for (const node of group.nodes) {
+      groups.set(node, group);
+      node.style.height = 'calc(var(--diff-line-height) * ' + chunks[node.dataset.chunk].batch.length + ')';
+      observer.observe(node);
+    }
+  });
 }
 
 function imageCompare(file) {

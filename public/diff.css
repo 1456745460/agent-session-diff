@@ -193,12 +193,18 @@
 .s-row {
   min-height: var(--diff-line-height);
   display: flex;
-  align-items: stretch;
+  align-items: flex-start;
   min-width: 0;
   width: 100%;
 }
+.s-gap {
+  background: repeating-linear-gradient(135deg, transparent 0 8px, #ffffff0d 8px 9px), var(--bg-panel);
+  user-select: none;
+}
+.s-row > .hunk-head { width: 100%; overflow-wrap: anywhere; }
 .s-side {
   display: flex;
+  min-height: var(--diff-line-height);
   align-items: flex-start;
   flex: 1 1 0;
   min-width: 0;
@@ -220,20 +226,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.s-side.del { background: var(--del-bg); }
-.s-side.add { background: var(--add-bg); }
-[data-change="modify"] .s-side { background: rgba(100, 169, 239, 0.14); }
+[data-change="delete"] { background: var(--del-bg); }
+[data-change="add"] { background: var(--add-bg); }
+[data-change="modify"] { background: rgba(100, 169, 239, 0.14); }
 [data-change="modify"] .wd-add, [data-change="modify"] .wd-del { background: rgba(100, 169, 239, 0.32); }
-[data-change]:empty { position: relative; }
-[data-change]:empty::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 1px;
-  background: var(--add-line);
-  opacity: 0.65;
-}
-[data-change="delete"]:empty::before { background: var(--del-line); }
 
 .split-panes {
   display: grid;
